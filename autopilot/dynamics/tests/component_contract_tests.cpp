@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstddef>
 #include <exception>
 #include <functional>
 #include <iostream>
@@ -13,10 +14,14 @@
 #include <utility>
 #include <vector>
 
+#include "../map_prescribed_values_source.h"
+#include "../map_trajectory_cache.h"
 #include "../trajectory_adapter.h"
 #include "component_test_models.h"
 #include "evaluator_test_models.h"
+#include "forward_state_propagator_contract_tests.h"
 #include "prescribed_values_contract_tests.h"
+#include "trajectory_anchor_rule_contract_tests.h"
 #include "trajectory_cache_contract_tests.h"
 #include "trajectory_evaluator_contract_tests.h"
 
@@ -52,10 +57,10 @@ namespace {
         int value;
     };
 
-    class ContractOnlyCache final : public MapCache<CopyState> {
+    class ContractOnlyCache final : public MapTrajectoryCache<CopyState> {
     public:
-        using MapCache<CopyState>::find;
-        using MapCache<CopyState>::invalidate;
+        using MapTrajectoryCache<CopyState>::find;
+        using MapTrajectoryCache<CopyState>::invalidate;
 
         ContractOnlyCache() = default;
         ContractOnlyCache(const ContractOnlyCache&) = delete;
@@ -63,7 +68,7 @@ namespace {
         std::optional<CopyState> find(Timestamp) = delete;
 
         void store(Timestamp time, CopyState&& value) {
-            MapCache<CopyState>::store(time, std::move(value));
+            MapTrajectoryCache<CopyState>::store(time, std::move(value));
         }
 
         void invalidate(const IntervalInvalidationRegion&) = delete;
@@ -100,14 +105,14 @@ namespace {
         }
     };
 
-    static_assert(trajectory_cache<MapCache<int>, int>);
+    static_assert(trajectory_cache<MapTrajectoryCache<int>, int>);
     static_assert(trajectory_cache<NoCache<int>, int>);
     static_assert(!trajectory_cache<IncompleteCache, int>);
-    static_assert(prescribed_values_source<MapSource<int>, int>);
+    static_assert(prescribed_values_source<MapPrescribedValuesSource<int>, int>);
     static_assert(prescribed_values_source<VectorSource<int>, int>);
     static_assert(prescribed_values_source<NoArrowSource<int>, int>);
     static_assert(!prescribed_values_source<std::map<Timestamp, int>, int>);
-    static_assert(trajectory_cache<MapCache<CopyState>, CopyState>);
+    static_assert(trajectory_cache<MapTrajectoryCache<CopyState>, CopyState>);
     static_assert(prescribed_values_source<VectorSource<CopyState>, CopyState>);
     static_assert(trajectory_cache<ContractOnlyCache, CopyState>);
     static_assert(prescribed_values_source<ContractOnlySource, CopyState>);
@@ -136,12 +141,12 @@ namespace {
         };
 
         test_trajectory_cache_contract<CopyState>(
-            [] { return MapCache<CopyState>{}; },
+            [] { return MapTrajectoryCache<CopyState>{}; },
             states,
             equivalent
         );
         test_prescribed_values_contract<CopyState>(
-            [] { return MapSource<CopyState>{}; },
+            [] { return MapPrescribedValuesSource<CopyState>{}; },
             states,
             equivalent
         );
@@ -193,14 +198,36 @@ namespace {
 
     struct StaticIntervals {
         std::array<TimeInterval, 1> data{{{Timestamp{}, Timestamp{10ns}}}};
+        mutable std::size_t predicate_checks = 0;
 
         bool operator()(Timestamp time) const {
+            ++predicate_checks;
             return data[0].contains(time);
         }
 
         std::span<const TimeInterval> intervals() const {
             return data;
         }
+    };
+
+    class ObservedIntervalRegion final : public IntervalInvalidationRegionInterface {
+    public:
+        explicit ObservedIntervalRegion(std::vector<TimeInterval> intervals)
+            :   m_region(std::move(intervals)) {}
+
+        std::span<const TimeInterval> intervals() const override {
+            return m_region.intervals();
+        }
+
+        mutable std::size_t predicate_checks = 0;
+
+    private:
+        bool contains_impl(Timestamp time) const override {
+            ++predicate_checks;
+            return m_region(time);
+        }
+
+        IntervalInvalidationRegion m_region;
     };
 
     class DishonestIntervals final : public IntervalInvalidationRegionInterface {
@@ -269,16 +296,18 @@ namespace {
     }
 
     void check_interval_optimization() {
-        MapCache<int> cache;
+        MapTrajectoryCache<int> cache;
 
         for (const auto& [time, value] : samples) {
             cache.store(time, value);
         }
+        cache.store(Timestamp::min(), 1);
+        cache.store(Timestamp::max(), 2);
 
         StaticIntervals statically_known;
         cache.invalidate(statically_known);
         require(
-            cache.interval_operations == 1 && cache.predicate_checks == 0,
+            statically_known.predicate_checks == 0,
             "Static interval path scanned predicates"
         );
         require(
@@ -286,35 +315,47 @@ namespace {
             "Static interval path mishandled endpoints"
         );
 
-        IntervalInvalidationRegion dynamic({{Timestamp{10ns}, std::nullopt}});
+        ObservedIntervalRegion dynamic({
+            {Timestamp::max(), std::nullopt},
+            {Timestamp{20ns}, Timestamp{-5ns}},
+            {Timestamp{20ns}, Timestamp{20ns}},
+            {Timestamp{10ns}, Timestamp{20ns}},
+            {std::nullopt, Timestamp{-5ns}},
+            {Timestamp{1ns}, Timestamp{11ns}}
+        });
         const InvalidationRegionInterface& erased = dynamic;
         cache.invalidate(erased);
         require(
-            cache.interval_operations == 2 && cache.predicate_checks == 0,
+            dynamic.predicate_checks == 0,
             "Dynamic interval capability was lost"
         );
         require(
-            !cache.find(Timestamp{10ns}) && cache.find(Timestamp{-5ns}).has_value(),
+            !cache.find(Timestamp{10ns}) &&
+                cache.find(Timestamp{-5ns}) == 20 &&
+                cache.find(Timestamp{20ns}) == 40,
             "Dynamic interval path deleted the wrong range"
+        );
+        require(
+            !cache.find(Timestamp::min()) && !cache.find(Timestamp::max()),
+            "Dynamic interval path mishandled unbounded endpoints"
         );
     }
 
     void check_cache_after_predicate_exception() {
-        MapCache<int> cache;
+        MapTrajectoryCache<int> cache;
 
         for (const auto& [time, value] : samples) {
             cache.store(time, value);
         }
 
         int calls = 0;
-        PredicateInvalidationRegion throwing(
-            [&](Timestamp) {
-                if (++calls == 2) {
-                    throw InjectedFailure();
-                }
+        auto throwing = [&](Timestamp&) {
+            if (++calls == 2) {
+                throw InjectedFailure();
+            }
 
-                return true;
-            });
+            return true;
+        };
         expect_exception<InjectedFailure>(
             [&] { cache.invalidate(throwing); },
             "Predicate was not invoked"
@@ -334,6 +375,23 @@ namespace {
             ThrowingValue::copies_before_failure = -1;
         }
     };
+
+    void check_cache_after_value_exception() {
+        ResetValueFailure cleanup;
+        MapTrajectoryCache<ThrowingValue> cache;
+        const Timestamp time{};
+        cache.store(time, ThrowingValue{10});
+
+        ThrowingValue::copies_before_failure = 0;
+        expect_exception<InjectedFailure>(
+            [&] { cache.store(time, ThrowingValue{20}); },
+            "Expected failure while constructing the replacement cache entry"
+        );
+
+        ThrowingValue::copies_before_failure = -1;
+        const auto value = cache.find(time);
+        require(value && value->value == 10, "Failed replacement lost the old cache entry");
+    }
 
     /*
         Внедрение ошибки в каждую последовательную точку копирования. Нормальные
@@ -456,7 +514,7 @@ namespace {
         ErasePrescribedValue{Timestamp::max()}
     }};
 
-    template<class Evaluator, template<class> class Source = MapSource>
+    template<class Evaluator, template<class> class Source = MapPrescribedValuesSource>
     auto make_evaluator_fixture(bool seed = true) {
         auto source = std::make_unique<Source<int>>();
 
@@ -471,7 +529,7 @@ namespace {
         );
     }
 
-    template<class Evaluator, template<class> class Source = MapSource>
+    template<class Evaluator, template<class> class Source = MapPrescribedValuesSource>
     void check_evaluator() {
         test_trajectory_evaluator_contract<int>(
             [] { return make_evaluator_fixture<Evaluator, Source>(); },
@@ -503,10 +561,10 @@ namespace {
         );
     }
 
-    class FailingInvalidationCache final : public MapCache<int> {
+    class FailingInvalidationCache final : public MapTrajectoryCache<int> {
     public:
         void invalidate(const InvalidationRegionInterface& region) {
-            MapCache<int>::invalidate(region);
+            MapTrajectoryCache<int>::invalidate(region);
 
             if (++m_invalidations == 2) {
                 throw InjectedFailure();
@@ -568,8 +626,8 @@ namespace {
     void check_prospective_source_reads() {
         MapSource<int> expected;
         const PrescribedValuesView<int, MapSource<int>> expected_view(expected);
-        TrajectoryAdapter<int, MapCache<int>, NoArrowSource<int>> trajectory(
-            std::make_unique<MapCache<int>>(),
+        TrajectoryAdapter<int, MapTrajectoryCache<int>, NoArrowSource<int>> trajectory(
+            std::make_unique<MapTrajectoryCache<int>>(),
             std::make_unique<NoArrowSource<int>>(),
             std::make_unique<ExpectedSourceEvaluator>(expected_view)
         );
@@ -726,14 +784,225 @@ namespace {
         );
         require(live->source_view().find(Timestamp{}) == 10, "Null region changed source");
     }
+
+    struct NextAnchorOrOrigin {
+        TrajectoryAnchorPlan operator()(
+            Timestamp time,
+            const PrescribedValuesViewInterface<int>& values)
+        {
+            require(!values.find(time), "Anchor rule received a prescribed timestamp");
+
+            if (auto next = values.upper_bound(time)) {
+                return std::vector{next->first};
+            }
+
+            if (time > Timestamp{}) {
+                return std::vector{Timestamp{}};
+            }
+
+            return std::nullopt;
+        }
+    };
+
+    struct AnchorWithoutStop {
+        Timestamp operator()(Timestamp time, const PrescribedValuesViewInterface<int>& values);
+    };
+
+    static_assert(!trajectory_anchor_rule<AnchorWithoutStop, int>);
+
+    void check_anchor_rule_termination() {
+        MapPrescribedValuesSource<int> source;
+        const PrescribedValuesView<int, MapPrescribedValuesSource<int>> values(source);
+        const std::array timestamps{
+            Timestamp::min(),
+            Timestamp{},
+            Timestamp{10ns},
+            Timestamp::max()
+        };
+        auto make_rule = [] { return NextAnchorOrOrigin{}; };
+
+        test_trajectory_anchor_rule_contract<int>(make_rule, values, timestamps);
+
+        source.set(Timestamp{10ns}, 7);
+        test_trajectory_anchor_rule_contract<int>(make_rule, values, timestamps);
+    }
+
+    void reject_cyclic_anchor_rule() {
+        const MapPrescribedValuesSource<int> source;
+        const PrescribedValuesView<int, MapPrescribedValuesSource<int>> values(source);
+        const std::array timestamps{Timestamp{2ns}, Timestamp{}};
+        auto make_rule = [] {
+            return [](
+                Timestamp time,
+                const PrescribedValuesViewInterface<int>&) -> TrajectoryAnchorPlan
+            {
+                if (time == Timestamp{}) {
+                    return std::vector{Timestamp{1ns}};
+                }
+                if (time == Timestamp{1ns}) {
+                    return std::vector{Timestamp{}};
+                }
+                return std::nullopt;
+            };
+        };
+
+        expect_exception<ContractViolation>(
+            [&] { test_trajectory_anchor_rule_contract<int>(make_rule, values, timestamps); },
+            "Suite accepted a cycle in the anchor rule"
+        );
+    }
+
+    void reject_history_dependent_anchor_rule() {
+        MapPrescribedValuesSource<int> source;
+        source.set(Timestamp{1ns}, 1);
+        source.set(Timestamp{2ns}, 2);
+
+        const PrescribedValuesView<int, MapPrescribedValuesSource<int>> values(source);
+        const std::array timestamps{Timestamp{}, Timestamp{3ns}};
+        auto make_rule = [] {
+            return [first = std::optional<Timestamp>{}](
+                Timestamp time,
+                const PrescribedValuesViewInterface<int>&) mutable -> TrajectoryAnchorPlan
+            {
+                if (!first) {
+                    first = time;
+                }
+
+                return std::vector{*first == Timestamp{} ? Timestamp{1ns} : Timestamp{2ns}};
+            };
+        };
+
+        expect_exception<ContractViolation>(
+            [&] { test_trajectory_anchor_rule_contract<int>(make_rule, values, timestamps); },
+            "Suite accepted history-dependent anchor selection"
+        );
+    }
+
+    struct EulerStepPropagator {
+        // Образцы имеют представимую разность времён и конечное состояние.
+        double operator()(std::span<TrajectoryAnchor<double>> anchors, Timestamp to) {
+            require(anchors.size() == 1, "Euler sample needs one anchor");
+            const auto& [from, state] = anchors.front();
+            return state + simulation::to_seconds(to - from) * state;
+        }
+    };
+
+    struct MoveOnlyPropagator {
+        std::unique_ptr<int> operator()(
+            std::span<TrajectoryAnchor<std::unique_ptr<int>>> anchors,
+            Timestamp to)
+        {
+            require(anchors.size() == 1, "Move-only sample needs one anchor");
+            require(anchors.front().timestamp < to, "Move-only sample is not forward");
+            return std::move(anchors.front().state);
+        }
+    };
+
+    struct ReferenceReturningPropagator {
+        CopyState& operator()(std::span<TrajectoryAnchor<CopyState>> anchors, Timestamp to);
+    };
+
+    static_assert(forward_state_propagator<MoveOnlyPropagator, std::unique_ptr<int>>);
+    static_assert(!forward_state_propagator<ReferenceReturningPropagator, CopyState>);
+
+    void check_forward_propagation() {
+        const std::array<ForwardPropagationSample<double>, 5> inputs{{
+            {{{Timestamp{}, 1.0}}, Timestamp{1s}},
+            {{{Timestamp{}, 1.0}}, Timestamp{500ms}},
+            {{{Timestamp{1s}, 2.0}}, Timestamp{2s}},
+            {{{Timestamp::min(), 1.0}}, Timestamp::min() + 1ns},
+            {{{Timestamp::max() - 1ns, 2.0}}, Timestamp::max()}
+        }};
+        test_forward_state_propagator_contract<double>(
+            [] { return EulerStepPropagator{}; },
+            inputs
+        );
+
+        EulerStepPropagator propagator;
+        std::array anchors{TrajectoryAnchor<double>{Timestamp{}, 1.0}};
+        const double direct = propagator(anchors, Timestamp{1s});
+        const double middle = propagator(anchors, Timestamp{500ms});
+        anchors.front() = {Timestamp{500ms}, middle};
+        const double split = propagator(anchors, Timestamp{1s});
+        require(direct == 2.0 && split == 2.25, "Unexpected Euler step result");
+
+        std::array movable{
+            TrajectoryAnchor<std::unique_ptr<int>>{Timestamp{}, std::make_unique<int>(12)}
+        };
+        const auto moved = MoveOnlyPropagator{}(movable, Timestamp{1ns});
+        require(*moved == 12 && !movable.front().state, "Propagation could not move an anchor");
+    }
+
+    class WorkingStatePropagator {
+    public:
+        CopyState operator()(std::span<TrajectoryAnchor<CopyState>> anchors, Timestamp) {
+            require(anchors.size() == 1, "Working-state sample needs one anchor");
+            auto& state = anchors.front().state;
+            state.value += 2;
+
+            if (std::exchange(m_fail_next, false)) {
+                throw InjectedFailure();
+            }
+
+            return std::move(state);
+        }
+
+        void fail_next() {
+            m_fail_next = true;
+        }
+
+    private:
+        bool m_fail_next = false;
+    };
+
+    void check_propagator_working_state() {
+        const std::array<ForwardPropagationSample<CopyState>, 2> inputs{{
+            {{{Timestamp{}, CopyState{10}}}, Timestamp{1ns}},
+            {{{Timestamp{1ns}, CopyState{20}}}, Timestamp{2ns}}
+        }};
+        test_forward_state_propagator_contract<CopyState>(
+            [] { return WorkingStatePropagator{}; },
+            inputs,
+            [](const CopyState& left, const CopyState& right) { return left.value == right.value; }
+        );
+
+        WorkingStatePropagator propagator;
+        propagator.fail_next();
+        std::array failed{TrajectoryAnchor<CopyState>{Timestamp{}, CopyState{10}}};
+        expect_exception<InjectedFailure>(
+            [&] { (void)propagator(failed, Timestamp{1ns}); },
+            "Expected propagation failure after changing the working state"
+        );
+
+        std::array fresh{TrajectoryAnchor<CopyState>{Timestamp{}, CopyState{10}}};
+        const auto recovered = propagator(fresh, Timestamp{1ns});
+        require(recovered.value == 12, "Failed propagation changed subsequent results");
+    }
+
+    void reject_history_dependent_propagator() {
+        const std::array<ForwardPropagationSample<int>, 2> inputs{{
+            {{{Timestamp{}, 10}}, Timestamp{1ns}},
+            {{{Timestamp{1ns}, 20}}, Timestamp{2ns}}
+        }};
+        auto make_propagator = [] {
+            return [calls = 0](std::span<TrajectoryAnchor<int>> anchors, Timestamp) mutable {
+                return anchors.front().state + calls++;
+            };
+        };
+
+        expect_exception<ContractViolation>(
+            [&] { test_forward_state_propagator_contract<int>(make_propagator, inputs); },
+            "Suite accepted history-dependent propagation"
+        );
+    }
 }
 
 int main() {
     const std::array tests{
-        std::pair{"map cache contract", &check_cache<MapCache>},
+        std::pair{"map cache contract", &check_cache<MapTrajectoryCache>},
         std::pair{"single-entry eviction cache contract", &check_cache<SingleEntryCache>},
         std::pair{"no-storage cache contract", &check_cache<NoCache>},
-        std::pair{"map prescribed values contract", &check_source<MapSource>},
+        std::pair{"map prescribed values contract", &check_source<MapPrescribedValuesSource>},
         std::pair{"vector prescribed values contract", &check_source<VectorSource>},
         std::pair{"source iterator without operator->", &check_source<NoArrowSource>},
         std::pair{
@@ -747,8 +1016,12 @@ int main() {
             &check_cache_after_predicate_exception
         },
         std::pair{
+            "cache preserves entry after construction failure",
+            &check_cache_after_value_exception
+        },
+        std::pair{
             "map source strong exception guarantee",
-            &check_source_exception_guarantee<MapSource>
+            &check_source_exception_guarantee<MapPrescribedValuesSource>
         },
         std::pair{
             "vector source strong exception guarantee",
@@ -801,7 +1074,16 @@ int main() {
         },
         std::pair{"rejects non-decreasing ranks", &reject_wrong_ranks},
         std::pair{"rejects recursive dependency cycle", &reject_dependency_cycle},
-        std::pair{"rejects null invalidation region", &reject_null_region}
+        std::pair{"rejects null invalidation region", &reject_null_region},
+        std::pair{"anchor rule reaches a base case", &check_anchor_rule_termination},
+        std::pair{"rejects cyclic anchor rule", &reject_cyclic_anchor_rule},
+        std::pair{"rejects history-dependent anchor rule", &reject_history_dependent_anchor_rule},
+        std::pair{"deterministic forward propagation", &check_forward_propagation},
+        std::pair{
+            "propagator working state and exception recovery",
+            &check_propagator_working_state
+        },
+        std::pair{"rejects history-dependent propagator", &reject_history_dependent_propagator}
     };
 
     int failures = 0;

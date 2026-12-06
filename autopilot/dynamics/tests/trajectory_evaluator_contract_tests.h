@@ -8,9 +8,9 @@
 #include <utility>
 #include <vector>
 
+#include "../map_trajectory_cache.h"
 #include "../trajectory_adapter.h"
 #include "component_contract_test_support.h"
-#include "component_test_models.h"
 #include "trajectory_contract_tests.h"
 
 namespace celeris::tests {
@@ -20,7 +20,7 @@ namespace celeris::tests {
     */
     template<class Y, prescribed_values_source<Y> Source>
     class EvaluatorContractFixture {
-        using Cache = models::MapCache<Y>;
+        using Cache = MapTrajectoryCache<Y>;
 
     public:
         using Timestamp = simulation::Timestamp;

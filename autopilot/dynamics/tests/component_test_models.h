@@ -11,64 +11,10 @@
 #include <vector>
 
 #include "../invalidation_region.h"
+#include "../map_trajectory_cache.h"
 
 namespace celeris::tests::models {
     using Timestamp = simulation::Timestamp;
-
-    // Только тестовые модели, не production-реализации компонентов.
-    template<class Y>
-    class MapCache {
-    public:
-        std::optional<Y> find(Timestamp timestamp) const {
-            auto it = m_values.find(timestamp);
-            return it == m_values.end() ? std::nullopt : std::optional<Y>{*it->second};
-        }
-
-        void store(Timestamp timestamp, Y value) {
-            auto complete = std::make_shared<const Y>(std::move(value));
-            m_values.insert_or_assign(timestamp, std::move(complete));
-        }
-
-        template<invalidation_region Region>
-        void invalidate(const Region& region) {
-            if (auto intervals = invalidation_intervals(region)) {
-                ++interval_operations;
-
-                for (const auto& interval : *intervals) {
-                    if (interval.lower && interval.upper && *interval.lower >= *interval.upper) {
-                        continue;
-                    }
-
-                    auto first =
-                        interval.lower ?
-                        m_values.lower_bound(*interval.lower) :
-                        m_values.begin();
-                    auto last =
-                        interval.upper ?
-                        m_values.lower_bound(*interval.upper) :
-                        m_values.end();
-
-                    m_values.erase(first, last);
-                }
-            } else {
-                for (auto it = m_values.begin(); it != m_values.end();) {
-                    ++predicate_checks;
-
-                    if (region(it->first)) {
-                        it = m_values.erase(it);
-                    } else {
-                        ++it;
-                    }
-                }
-            }
-        }
-
-        std::size_t interval_operations = 0;
-        std::size_t predicate_checks = 0;
-
-    protected:
-        std::map<Timestamp, std::shared_ptr<const Y>> m_values;
-    };
 
     template<class Y>
     class NoCache {
@@ -108,15 +54,17 @@ namespace celeris::tests::models {
     };
 
     template<class Y>
-    class StaleCache : public MapCache<Y> {
+    class StaleCache : public MapTrajectoryCache<Y> {
     public:
         void store(Timestamp time, Y value) {
-            this->m_values.try_emplace(time, std::make_shared<const Y>(std::move(value)));
+            if (!this->find(time)) {
+                MapTrajectoryCache<Y>::store(time, std::move(value));
+            }
         }
     };
 
     template<class Y>
-    class UninvalidatedCache : public MapCache<Y> {
+    class UninvalidatedCache : public MapTrajectoryCache<Y> {
     public:
         void invalidate(const InvalidationRegionInterface&) {}
     };
@@ -333,7 +281,9 @@ namespace celeris::tests::models {
             copy_point();
         }
 
-        ThrowingValue(ThrowingValue&&) noexcept = default;
+        ThrowingValue(ThrowingValue&& other)
+            :   ThrowingValue(std::as_const(other)) {}
+
         ThrowingValue& operator=(ThrowingValue&&) noexcept = default;
 
         ThrowingValue& operator=(const ThrowingValue& other) {
