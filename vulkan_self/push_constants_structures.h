@@ -139,10 +139,13 @@ struct GeneratePerlinChunksPushConstants {
     float slice;
     float steep_slope;
     float projection;
+    float max_drivable_slope;
+    uint32_t show_slope_obstacles;
 };
 
 static_assert(offsetof(GeneratePerlinChunksPushConstants, amplitude) == 44);
 static_assert(offsetof(GeneratePerlinChunksPushConstants, projection) == 60);
+static_assert(offsetof(GeneratePerlinChunksPushConstants, show_slope_obstacles) == 68);
 
 struct FinalizeGenerationPushConstants {
     uint32_t hash_table_size;

@@ -25,6 +25,8 @@ layout(push_constant) uniform Parameters {
     float slice;
     float steep_slope;
     float projection;
+    float max_drivable_slope;
+    uint show_slope_obstacles;
 };
 
 void generate_column(
@@ -43,12 +45,14 @@ void generate_column(
         noise.fraction,
         slice,
         steep_slope,
-        projection
+        projection,
+        max_drivable_slope
     );
-    VoxelData solid = VoxelData(pack_voxel_type_flags(1u, VOXEL_VISABILITY_FLAG_BIT), column.color);
+    VoxelData solid = VoxelData(pack_voxel_type_flags(1u, VOXEL_VISABILITY_FLAG_BIT), column.base_color);
     VoxelData air = VoxelData(pack_voxel_type_flags(0u, VOXEL_EASY_OVERWRITE_FLAG_BIT), 0u);
 
-    uint index = first_voxel + uint(local_xz.x + local_xz.y * chunk_size.x * chunk_size.y);
+    uint column_start = first_voxel + uint(local_xz.x + local_xz.y * chunk_size.x * chunk_size.y);
+    uint index = column_start;
     for (int y = 0; y < chunk_size.y; ++y) {
         voxels[index] = world_y + y <= column.height ? solid : air;
         index += uint(chunk_size.x);
@@ -58,6 +62,10 @@ void generate_column(
     if (world_y + chunk_size.y - 1 < column.height) {
         uint last_voxel = index - uint(chunk_size.x);
         voxels[last_voxel].type_flags |= VOXEL_TERRAIN_CONTINUES_ABOVE_BIT << VOXEL_TYPE_BITS;
+    } else if (world_y <= column.height && column.slope_obstacle) {
+        uint surface = column_start + uint((column.height - world_y) * chunk_size.x);
+        voxels[surface].type_flags |= VOXEL_CURVATURE_LIMIT_EXCEEDED_BIT << VOXEL_TYPE_BITS;
+        voxels[surface].color = terrain_surface_color(column, show_slope_obstacles != 0u);
     }
 }
 

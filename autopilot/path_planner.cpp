@@ -1,12 +1,101 @@
 #include "path_planner.h"
 
-#include <iostream>
+#include <chrono>
+#include <exception>
 #include <utility>
 
 #include "../managers/manager_bundle.h"
 #include "../vulkan_self/vulkan_engine.h"
 #include "../vulkan_self/vulkan_submit_context.h"
 #include "../voxel_grid_vulkan/voxel_grid.h"
+
+class PathPlanner::LiveSearch final : public NonholonomicAStar::SearchObserver {
+public:
+    LiveSearch(PathPlanner& planner, uint64_t request_id)
+        :   m_planner(planner),
+            m_request_id(request_id)
+    {}
+
+    bool reference_path_ready(std::span<const glm::ivec3> path) override {
+        std::lock_guard lock(m_planner.m_request_mutex);
+        if (!m_planner.is_latest_search(m_request_id)) {
+            return false;
+        }
+        m_planner.m_search_progress.reference_path.emplace(path.begin(), path.end());
+        return true;
+    }
+
+    bool continue_search(
+        uint64_t expanded_states,
+        const MotionTrace& trace,
+        bool search_finished) override
+    {
+        std::unique_lock lock(m_planner.m_request_mutex);
+        if (!m_planner.is_latest_search(m_request_id)) {
+            return false;
+        }
+
+        const auto now = Clock::now();
+        const auto pending = trace.segments.size() - m_reported_segments;
+        const auto period = expansion_period();
+        auto& progress = m_planner.m_search_progress;
+        constexpr auto publication_interval = std::chrono::milliseconds(20);
+        constexpr std::size_t publication_batch_size = 1024;
+        const bool update_before_wait = expanded_states != progress.expanded_states &&
+            period >= publication_interval;
+        if (search_finished ||
+            update_before_wait ||
+            pending >= publication_batch_size ||
+            now - m_last_publication >= publication_interval) {
+            progress.expanded_states = expanded_states;
+            progress.segments.insert(
+                progress.segments.end(),
+                trace.segments.begin() + m_reported_segments,
+                trace.segments.end()
+            );
+            progress.trace_truncated = trace.truncated;
+            m_reported_segments = trace.segments.size();
+            m_last_publication = now;
+        }
+
+        if (search_finished) {
+            return true;
+        }
+
+        while (m_planner.m_search_speed != 0 && m_last_expansion_start) {
+            const auto deadline = *m_last_expansion_start + expansion_period();
+            if (Clock::now() >= deadline) {
+                break;
+            }
+            m_planner.m_request_cv.wait_until(lock, deadline);
+            if (!m_planner.is_latest_search(m_request_id)) {
+                return false;
+            }
+        }
+
+        m_last_expansion_start = Clock::now();
+        return true;
+    }
+
+private:
+    using Clock = std::chrono::steady_clock;
+
+    [[nodiscard]]
+    Clock::duration expansion_period() const {
+        const uint32_t speed = m_planner.m_search_speed;
+        if (speed == 0) {
+            return Clock::duration::zero();
+        }
+        const std::chrono::duration<double> period(1.0 / speed);
+        return std::chrono::duration_cast<Clock::duration>(period);
+    }
+
+    PathPlanner& m_planner;
+    uint64_t m_request_id;
+    std::size_t m_reported_segments = 0;
+    Clock::time_point m_last_publication = Clock::now();
+    std::optional<Clock::time_point> m_last_expansion_start;
+};
 
 PathPlanner::PathPlanner(
     VulkanEngine& engine,
@@ -16,11 +105,30 @@ PathPlanner::PathPlanner(
     PathIntersectionDetector& path_intersection_detector,
     const VehicleGeometry& vehicle_geometry,
     const Desc& desc)
+    :   PathPlanner(
+            engine,
+            submit_context,
+            manager_bundle.compute_pass_manager(),
+            voxel_grid,
+            path_intersection_detector,
+            vehicle_geometry,
+            desc
+        )
+{}
+
+PathPlanner::PathPlanner(
+    VulkanEngine& engine,
+    VulkanSubmitContext& submit_context,
+    ComputePassManager& compute_pass_manager,
+    VoxelGrid& voxel_grid,
+    PathIntersectionDetector& path_intersection_detector,
+    const VehicleGeometry& vehicle_geometry,
+    const Desc& desc)
     :   m_unimpended_path_finder(
             engine.physical_device(),
             engine.device(),
             submit_context,
-            manager_bundle.compute_pass_manager(),
+            compute_pass_manager,
             voxel_grid,
             desc.unimpended_window_size,
             desc.max_unimpended_astar_points
@@ -30,7 +138,7 @@ PathPlanner::PathPlanner(
             engine.physical_device(),
             engine.device(),
             voxel_grid,
-            manager_bundle.compute_pass_manager()
+            compute_pass_manager
         ),
         m_footprint(
             m_occupancy_grid,
@@ -44,7 +152,8 @@ PathPlanner::PathPlanner(
             desc.nonholonomic_astar,
             m_unimpended_path_finder,
             m_footprint
-        )
+        ),
+        m_publish_search_progress(desc.publish_search_progress)
 {
     LOG_METHOD();
 
@@ -77,6 +186,10 @@ void PathPlanner::stop() noexcept {
             return;
 
         m_running = false;
+        if (m_publish_search_progress) {
+            m_replan_requested = false;
+            m_search_progress.finished = true;
+        }
     }
 
     m_request_cv.notify_all();
@@ -85,18 +198,50 @@ void PathPlanner::stop() noexcept {
         m_thread.join();
 }
 
-void PathPlanner::request_path_replan(NonholonomicPos start_pos, NonholonomicPos goal_pos) {
+uint64_t PathPlanner::request_path_replan(NonholonomicPos start_pos, NonholonomicPos goal_pos) {
     LOG_METHOD();
 
+    uint64_t request_id;
     {
         std::lock_guard lock(m_request_mutex);
         m_requested_start = start_pos;
         m_requested_goal = goal_pos;
         m_replan_requested = true;
-        m_replan_request_count++;
+        request_id = ++m_replan_request_count;
+        if (m_publish_search_progress) {
+            m_search_progress = {};
+            m_search_progress.request_id = request_id;
+        }
     }
 
     m_request_cv.notify_one();
+    return request_id;
+}
+
+void PathPlanner::set_search_speed(uint32_t expansions_per_second) {
+    {
+        std::lock_guard lock(m_request_mutex);
+        if (m_search_speed == expansions_per_second) {
+            return;
+        }
+        m_search_speed = expansions_per_second;
+    }
+    m_request_cv.notify_one();
+}
+
+PathPlanner::SearchProgress PathPlanner::take_search_progress(uint64_t request_id) {
+    std::lock_guard lock(m_request_mutex);
+    if (request_id == 0 || request_id != m_search_progress.request_id) {
+        return {};
+    }
+    return {
+        .request_id = request_id,
+        .expanded_states = m_search_progress.expanded_states,
+        .reference_path = std::exchange(m_search_progress.reference_path, std::nullopt),
+        .segments = std::exchange(m_search_progress.segments, {}),
+        .trace_truncated = m_search_progress.trace_truncated,
+        .finished = m_search_progress.finished
+    };
 }
 
 bool PathPlanner::request_is_path_impended(VulkanSubmitContext& submit_context) {
@@ -110,7 +255,8 @@ bool PathPlanner::request_is_path_impended(VulkanSubmitContext& submit_context) 
 void PathPlanner::plan_path(
     VulkanSubmitContext& submit_context,
     NonholonomicPos start_pos,
-    NonholonomicPos goal_pos)
+    NonholonomicPos goal_pos,
+    uint64_t request_id)
 {
     LOG_METHOD();
 
@@ -119,26 +265,48 @@ void PathPlanner::plan_path(
     AvgTimer total_path_finding_time;
     total_path_finding_time.start();
 
-    m_planner.initialize(submit_context, start_pos, goal_pos);
-    m_planner.find_nonholomic_path();
+    LiveSearch search(*this, request_id);
+    auto* observer = m_publish_search_progress ? &search : nullptr;
+    m_planner.initialize(submit_context, start_pos, goal_pos, observer);
+    if (!m_planner.find_nonholomic_path(observer)) {
+        return;
+    }
 
     total_path_finding_time.end();
 
-    {
-        std::lock_guard result_lock(m_result_mutex);
-        m_result.plain_astar_path = m_planner.state().plain_astar_path;
-        m_result.nonholonomic_astar_path = m_planner.state().path;
-        m_result.explored_paths = m_planner.state().explored_paths;
-        m_result.unimpended_path = m_planner.state().unimpended_astar_positions;
-        m_result.total_path_finding_time = total_path_finding_time;
-        m_result.total_time_ms = static_cast<float>(total_path_finding_time.total_ms());
-        m_result.initialize_time_ms = m_planner.initialize_time_ms();
-        m_result.plain_astar_time_ms = m_planner.plain_astar_time_ms();
-        m_result.unimpended_path_time_ms = m_planner.unimpended_path_time_ms();
-        m_result.nonholonomic_astar_time_ms = m_planner.nonholonomic_astar_time_ms();
-        m_result.is_solid_time_ms = m_planner.is_solid_time_ms();
-        m_result.is_solid_count = m_planner.is_solid_count();
-        m_result.generation++;
+    auto& state = m_planner.state();
+    publish_result({
+        .plain_astar_path = std::move(state.plain_astar_path),
+        .nonholonomic_astar_path = std::move(state.path),
+        .explored_paths = std::move(state.explored_paths),
+        .motion_trace = std::move(state.motion_trace),
+        .unimpended_path = std::move(state.unimpended_astar_positions),
+        .total_path_finding_time = total_path_finding_time,
+        .total_time_ms = static_cast<float>(total_path_finding_time.total_ms()),
+        .initialize_time_ms = m_planner.initialize_time_ms(),
+        .plain_astar_time_ms = m_planner.plain_astar_time_ms(),
+        .unimpended_path_time_ms = m_planner.unimpended_path_time_ms(),
+        .nonholonomic_astar_time_ms = m_planner.nonholonomic_astar_time_ms(),
+        .is_solid_time_ms = m_planner.is_solid_time_ms(),
+        .is_solid_count = m_planner.is_solid_count(),
+        .request_id = request_id
+    });
+}
+
+bool PathPlanner::is_latest_search(uint64_t request_id) const noexcept {
+    return m_running && request_id == m_search_progress.request_id;
+}
+
+void PathPlanner::publish_result(PathPlannerResult result) {
+    std::lock_guard request_lock(m_request_mutex);
+    if (m_publish_search_progress && !is_latest_search(result.request_id)) {
+        return;
+    }
+    std::lock_guard result_lock(m_result_mutex);
+    result.generation = m_result.generation + 1;
+    m_result = std::move(result);
+    if (m_publish_search_progress) {
+        m_search_progress.finished = true;
     }
 }
 
@@ -269,6 +437,7 @@ void PathPlanner::planner_loop(VulkanSubmitContext submit_context) {
     while (true) {
         NonholonomicPos start_pos;
         NonholonomicPos goal_pos;
+        uint64_t request_id;
 
         {
             std::unique_lock lock(m_request_mutex);
@@ -281,12 +450,19 @@ void PathPlanner::planner_loop(VulkanSubmitContext submit_context) {
 
             start_pos = m_requested_start;
             goal_pos = m_requested_goal;
+            request_id = m_replan_request_count.load();
             m_replan_requested = false;
         }
 
         m_replan_start_count++;
         m_is_planning = true;
-        plan_path(submit_context, start_pos, goal_pos);
+        try {
+            plan_path(submit_context, start_pos, goal_pos, request_id);
+        } catch (const std::exception& error) {
+            publish_result({.request_id = request_id, .error = error.what()});
+        } catch (...) {
+            publish_result({.request_id = request_id, .error = "Unknown path planning error"});
+        }
         m_is_planning = false;
     }
 }

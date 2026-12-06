@@ -22,12 +22,37 @@ Arrow::Arrow(
     glm::vec3 direction,
     float wing_length,
     float wing_angle)
-    : m_line_cloud(engine, mesh_manager.line_quad, material_instance_manager.line, 3),
-      m_color(color),
-      m_length(std::max(0.0f, length)),
-      m_width(std::max(0.0f, width)),
-      m_wing_length(std::max(0.0f, wing_length)),
-      m_wing_angle(glm::clamp(wing_angle, 0.0f, glm::pi<float>())) {
+    :   Arrow(
+            engine,
+            mesh_manager.line_quad,
+            material_instance_manager.line,
+            color,
+            length,
+            width,
+            position,
+            direction,
+            wing_length,
+            wing_angle)
+{}
+
+Arrow::Arrow(
+    VulkanEngine& engine,
+    Mesh& line_quad,
+    SlotPassInstance& line_material,
+    glm::vec4 color,
+    float length,
+    float width,
+    glm::vec3 position,
+    glm::vec3 direction,
+    float wing_length,
+    float wing_angle)
+    :   m_line_cloud(engine, line_quad, line_material, 3),
+        m_color(color),
+        m_length(std::max(0.0f, length)),
+        m_width(std::max(0.0f, width)),
+        m_wing_length(std::max(0.0f, wing_length)),
+        m_wing_angle(glm::clamp(wing_angle, 0.0f, glm::pi<float>()))
+{
     refresh_material();
 
     add_child(m_line_cloud);

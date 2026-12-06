@@ -74,6 +74,8 @@ public:
     );
 
 private:
+    friend class VulkanDevice;
+
     VkQueue m_queue = VK_NULL_HANDLE;
     QueueLocation m_location{};
     VulkanQueueType m_type = VulkanQueueType::Graphics;

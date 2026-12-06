@@ -16,6 +16,18 @@ public:
 
     Arrow(
         VulkanEngine& engine,
+        Mesh& line_quad,
+        SlotPassInstance& line_material,
+        glm::vec4 color,
+        float length,
+        float width,
+        glm::vec3 position,
+        glm::vec3 direction,
+        float wing_length,
+        float wing_angle);
+
+    Arrow(
+        VulkanEngine& engine,
         MeshManager& mesh_manager,
         MaterialInstanceManager& material_instance_manager,
         glm::vec4 color = glm::vec4(1.0f),

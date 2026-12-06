@@ -12,11 +12,13 @@
 #include <vector>
 #include <cstdint>
 #include <optional>
+#include <span>
 
 #include "../renderer/lines/line_instance.h"
 #include "footprint/footprint.h"
 #include "../utils/avg_timer.h"
 #include "a_star_structures.h"
+#include "motion_trace.h"
 #include "../math_utils.h"
 #include "a_star.h"
 
@@ -47,6 +49,8 @@ public:
         // int iteration_limit = 20000;
         int iteration_limit = 5000;
         bool track_explored_paths = true;
+        std::size_t max_motion_trace_segments = 0; // Zero disables the sampled motion trace.
+        bool require_exact_goal = false; // Require a feasible connector to the given X/Z and yaw.
         int max_step_up = 1;
         int max_drop = 1;
         int max_y_diff = 2;
@@ -70,14 +74,34 @@ public:
         NonholonomicPos end_pos;
         std::vector<NonholonomicPos> path;
         std::vector<LineInstance> explored_paths;
+        MotionTrace motion_trace;
         PlainAstarData plain_astar_path;
         std::vector<NonholonomicPos> unimpended_astar_positions;
         std::vector<float> dubins_segment_lengths;
         std::vector<float> dubins_distance_to_end;
         uint64_t counter = 0;
+        bool reeds_shepp_shot_requested = false;
     };
 
     typedef NonholonomicAStarParams NonholonomicAStarDesc;
+
+    class SearchObserver {
+    public:
+        virtual ~SearchObserver() = default;
+
+        // Called once after plain A*. An empty reference is valid.
+        virtual bool reference_path_ready(std::span<const glm::ivec3> path) = 0;
+
+        /*
+            Called before the first expansion, after each subsequent expansion, and
+            at completion. The borrowed motion trace grows until the final call.
+            Return false to stop before another expansion or publishing the result.
+        */
+        virtual bool continue_search(
+            uint64_t expanded_states,
+            const MotionTrace& trace,
+            bool search_finished) = 0;
+    };
 
     NonholonomicAStar(
         OccupancyGrid3D& occupancy_grid,
@@ -97,7 +121,9 @@ public:
         float max_goal_position_error, 
         float max_goal_heading_error_radians,
         bool allow_flying_over_precipices);
-    std::vector<NonholonomicPos> reconstruct_path(std::unordered_map<uint64_t, NonholonomicAStarCell> closed_heap, NonholonomicPos pos);
+    std::vector<NonholonomicPos> reconstruct_path(
+        const std::unordered_map<uint64_t, NonholonomicAStarCell>& closed_heap,
+        NonholonomicPos pos);
     std::vector<NonholonomicPos> simulate_motion(NonholonomicPos start_pos, int steer, int direction);
     bool try_reeds_shepp_shot(
         NonholonomicPos& start,
@@ -116,9 +142,13 @@ public:
         NonholonomicPos end_pos
     );
     
-    void initialize(VulkanSubmitContext& submit_context, NonholonomicPos start_pos, NonholonomicPos end_pos);
+    void initialize(
+        VulkanSubmitContext& submit_context,
+        NonholonomicPos start_pos,
+        NonholonomicPos end_pos,
+        SearchObserver* observer = nullptr);
     bool find_nonholomic_path_step();
-    void find_nonholomic_path();
+    bool find_nonholomic_path(SearchObserver* observer = nullptr);
     OccupancyGrid3D& occupancy_grid() noexcept;
     NonholonomicAStarState& state() noexcept;
 
@@ -133,6 +163,20 @@ public:
     uint32_t is_solid_count();
 
 private:
+    struct TraceRange {
+        std::size_t begin;
+        std::size_t end;
+    };
+
+    void record_motion(
+        const NonholonomicPos& start,
+        std::span<const NonholonomicPos> samples,
+        MotionTraceKind kind);
+
+    void remove_selected_trace();
+
+    bool ground_endpoint(NonholonomicPos& pose);
+
     struct SegmentWallIntersection {
         float t = 0.0f;
         float top_y = 0.0f;
@@ -154,6 +198,7 @@ private:
 
     NonholonomicAStarParams m_params;
     NonholonomicAStarState m_state;
+    std::vector<TraceRange> m_selected_trace;
     OccupancyGrid3D* m_grid = nullptr;
     UnimpendedPathFinder* m_unimpened_path_finder = nullptr;
     Footprint* m_footprint = nullptr;

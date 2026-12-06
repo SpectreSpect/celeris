@@ -4,7 +4,14 @@
 #include "unimpended_path_finder.h"
 #include "reeds_shepp.h"
 
-#include <iostream>
+namespace {
+    bool matches_goal_pose(const NonholonomicPos& pose, const NonholonomicPos& goal) {
+        constexpr float position_tolerance = 0.005f;
+        constexpr float angle_tolerance = 0.001f;
+        return math_utils::horizontal_distance(pose.pos, goal.pos) <= position_tolerance &&
+            std::abs(NonholonomicAStar::angle_diff(pose.theta, goal.theta)) <= angle_tolerance;
+    }
+}
 
 void NonholonomicAStar::insert_y_transition_points(std::vector<NonholonomicPos>& path) {
     constexpr float eps = 1e-6f;
@@ -315,10 +322,59 @@ bool NonholonomicAStar::almost_equal(
     return almost_equal_pos && almost_equal_angle;
 }
 
-std::vector<NonholonomicPos> NonholonomicAStar::reconstruct_path(std::unordered_map<uint64_t, NonholonomicAStarCell> closed_heap, NonholonomicPos pos) {
+void NonholonomicAStar::record_motion(
+    const NonholonomicPos& start,
+    std::span<const NonholonomicPos> samples,
+    MotionTraceKind kind)
+{
+    const auto limit = m_params.max_motion_trace_segments;
+    if (limit == 0) {
+        return;
+    }
+
+    auto& trace = m_state.motion_trace;
+    glm::vec3 previous = start.pos;
+    for (const NonholonomicPos& sample : samples) {
+        if (previous != sample.pos) {
+            if (trace.segments.size() == limit) {
+                trace.truncated = true;
+                break;
+            }
+            trace.segments.push_back({previous, sample.pos, kind});
+        }
+        previous = sample.pos;
+    }
+}
+
+void NonholonomicAStar::remove_selected_trace() {
+    if (m_selected_trace.empty()) {
+        return;
+    }
+
+    std::ranges::sort(m_selected_trace, {}, &TraceRange::begin);
+    auto& segments = m_state.motion_trace.segments;
+    auto kept = segments.begin();
+    auto remaining = segments.begin();
+    for (const TraceRange& range : m_selected_trace) {
+        const auto first_to_remove = segments.begin() + range.begin;
+        kept = kept == remaining
+            ? first_to_remove
+            : std::move(remaining, first_to_remove, kept);
+        remaining = segments.begin() + range.end;
+    }
+    kept = std::move(remaining, segments.end(), kept);
+    segments.erase(kept, segments.end());
+    m_selected_trace.clear();
+}
+
+std::vector<NonholonomicPos> NonholonomicAStar::reconstruct_path(
+    const std::unordered_map<uint64_t, NonholonomicAStarCell>& closed_heap,
+    NonholonomicPos pos)
+{
     LOG_METHOD();
 
     std::vector<std::vector<NonholonomicPos>> segments;
+    std::vector<TraceRange> selected_trace;
     NonholonomicPos cur_pos = pos;
     NonholonomicPos start_pos;
 
@@ -330,7 +386,7 @@ std::vector<NonholonomicPos> NonholonomicAStar::reconstruct_path(std::unordered_
         if (it == closed_heap.end())
             return {};
             
-        NonholonomicAStarCell cur_cell = it->second;
+        const NonholonomicAStarCell& cur_cell = it->second;
 
         if (cur_cell.no_parent) {
             start_pos = cur_pos;
@@ -341,6 +397,10 @@ std::vector<NonholonomicPos> NonholonomicAStar::reconstruct_path(std::unordered_
             segments.push_back(cur_cell.simulated_motion);
         else
             segments.push_back({cur_cell.pos});
+
+        if (cur_cell.trace_begin != cur_cell.trace_end) {
+            selected_trace.push_back({cur_cell.trace_begin, cur_cell.trace_end});
+        }
         
         cur_pos = cur_cell.came_from;
     }
@@ -367,6 +427,7 @@ std::vector<NonholonomicPos> NonholonomicAStar::reconstruct_path(std::unordered_
     insert_wall_avoidance_points(path);
     insert_y_transition_points(path);
 
+    m_selected_trace = std::move(selected_trace);
     return path;
 }
 
@@ -493,7 +554,7 @@ float NonholonomicAStar::get_nonholonomic_f(NonholonomicPos& new_pos, Nonholonom
         }
         
         f += ReedsShepp::get_length(dubins_path) * m_params.min_radius;
-        m_params.force_reeds_shepp_shot = true;
+        m_state.reeds_shepp_shot_requested = true;
 
     } else if ((new_pos.dubins_segment_id > 0 && m_state.dubins_distance_to_end[new_pos.dubins_segment_id - 1] <= 2.0f) ||
                dist_to_unimpended_pos <= 2.0f) {
@@ -575,10 +636,21 @@ std::vector<NonholonomicPos> NonholonomicAStar::prepare_unimpended_points(
     return unimpended_path;
 }
 
+bool NonholonomicAStar::ground_endpoint(NonholonomicPos& pose) {
+    return m_grid->adjust_to_ground(
+        pose.pos,
+        m_params.max_step_up,
+        m_params.max_drop,
+        m_params.max_y_diff,
+        m_params.allow_flying_over_precipices
+    );
+}
+
 void NonholonomicAStar::initialize(
     VulkanSubmitContext& submit_context,
     NonholonomicPos start_pos,
-    NonholonomicPos end_pos)
+    NonholonomicPos end_pos,
+    SearchObserver* observer)
 {
     LOG_METHOD();
     m_initialize_time = AvgTimer();
@@ -590,6 +662,16 @@ void NonholonomicAStar::initialize(
     m_grid->clear_cache();
 
     m_state = NonholonomicAStarState();
+    m_selected_trace.clear();
+    m_state.reeds_shepp_shot_requested = m_params.force_reeds_shepp_shot;
+
+    if (m_params.require_exact_goal && (!ground_endpoint(start_pos) || !ground_endpoint(end_pos))) {
+        if (observer) {
+            observer->reference_path_ready({});
+        }
+        m_initialize_time.end();
+        return;
+    }
     
     m_state.start_pos = start_pos;
     m_state.end_pos = end_pos;
@@ -602,9 +684,14 @@ void NonholonomicAStar::initialize(
     );
     m_plain_astar_time.end();
 
+    if (observer && !observer->reference_path_ready(m_state.plain_astar_path.path)) {
+        m_initialize_time.end();
+        return;
+    }
+
     // logger().log() << std::to_string(m_state.plain_astar_path.path.size()) << "\n";
 
-    if (m_state.plain_astar_path.path.empty()) {
+    if (m_state.plain_astar_path.path.empty() && !m_params.require_exact_goal) {
         m_initialize_time.end();
         return; 
     }
@@ -658,9 +745,12 @@ void NonholonomicAStar::initialize(
         }
     }
 
-    m_state.dubins_segment_lengths.reserve(m_state.unimpended_astar_positions.size() - 1);
+    const auto waypoint_count = m_state.unimpended_astar_positions.size();
+    if (waypoint_count > 1) {
+        m_state.dubins_segment_lengths.reserve(waypoint_count - 1);
+    }
 
-    for (int i = 0; i < m_state.unimpended_astar_positions.size() - 1; i++) {
+    for (std::size_t i = 0; i + 1 < waypoint_count; ++i) {
         NonholonomicPos cur_pos = m_state.unimpended_astar_positions[i];
         NonholonomicPos next_pos = m_state.unimpended_astar_positions[i+1];
 
@@ -674,7 +764,7 @@ void NonholonomicAStar::initialize(
         m_state.dubins_segment_lengths.push_back(dist);
     }
 
-    for (int i = 1; i < m_state.unimpended_astar_positions.size() - 1; i++) {
+    for (std::size_t i = 1; i + 1 < waypoint_count; ++i) {
         
         glm::vec3 dir = glm::normalize(
             m_state.unimpended_astar_positions[i].pos - 
@@ -709,6 +799,19 @@ bool NonholonomicAStar::try_reeds_shepp_shot(
     std::optional<NonholonomicPos> previous_pos)
 {
     LOG_METHOD();
+
+    if (m_params.require_exact_goal && matches_goal_pose(start, end)) {
+        NonholonomicPos stationary = end;
+        if (m_footprint->is_passible(
+                stationary,
+                m_params.max_step_up,
+                m_params.max_drop,
+                m_params.max_y_diff,
+                m_params.allow_flying_over_precipices)) {
+            out_path = {stationary};
+            return true;
+        }
+    }
 
     const glm::vec3 voxel_size = m_grid->voxel_size();
     float line_step_world = std::min(voxel_size.x, voxel_size.z);
@@ -792,6 +895,16 @@ bool NonholonomicAStar::try_reeds_shepp_shot(
             continue;
         }
 
+        if (m_params.require_exact_goal) {
+            if (!matches_goal_pose(candidate_path.back(), end)) {
+                continue;
+            }
+            auto& target = candidate_path.back();
+            target.pos.x = end.pos.x;
+            target.pos.z = end.pos.z;
+            target.theta = end.theta;
+        }
+
         Footprint::PathResult footprint_path = m_footprint->evaluate_path(
             candidate_path,
             m_params.max_step_up,
@@ -801,6 +914,7 @@ bool NonholonomicAStar::try_reeds_shepp_shot(
         );
 
         if (!footprint_path.is_passible) {
+            record_motion(start, footprint_path.path, MotionTraceKind::blocked);
             continue;
         }
 
@@ -822,12 +936,19 @@ bool NonholonomicAStar::try_finish_with_reeds_shepp(
     std::vector<NonholonomicPos> reeds_shepp_path;
     if (try_reeds_shepp_shot(from, to, reeds_shepp_path, previous_pos)) {
         m_state.path = reconstruct_path(m_state.closed_heap, from);
-        auto insert_begin = reeds_shepp_path.begin();
-        if (!m_state.path.empty() && insert_begin != reeds_shepp_path.end()) {
-            ++insert_begin;
+        if (m_state.path.empty()) {
+            return false;
         }
-
-        m_state.path.insert(m_state.path.end(), insert_begin, reeds_shepp_path.end());
+        if (reeds_shepp_path.size() == 1) {
+            m_state.path.back().pos = reeds_shepp_path.back().pos;
+            m_state.path.back().theta = reeds_shepp_path.back().theta;
+        } else {
+            m_state.path.insert(
+                m_state.path.end(),
+                reeds_shepp_path.begin() + 1,
+                reeds_shepp_path.end()
+            );
+        }
         return true;
     }
     return false;
@@ -841,120 +962,109 @@ bool NonholonomicAStar::find_nonholomic_path_step() {
         return true;
     }
 
-    NonholonomicAStarCell cur_cell = m_state.pq.top();
+    NonholonomicAStarCell candidate = m_state.pq.top();
     m_state.pq.pop();
 
-    uint64_t cur_key = state_key(cur_cell.pos);
-    auto cur_it = m_state.g_score.find(cur_key);
-
-    if (cur_it != m_state.g_score.end()) {
-        if (cur_cell.g > cur_it->second)
-            return false;
+    const uint64_t cur_key = state_key(candidate.pos);
+    const auto best_score = m_state.g_score.find(cur_key);
+    if (best_score != m_state.g_score.end() && candidate.g > best_score->second) {
+        return false;
     }
-
-    if (m_params.track_explored_paths)
-        if (!cur_cell.no_parent) {
-            LineInstance line_instance;
-            line_instance.p0 = cur_cell.pos.pos + glm::vec3(0.0f, 0.2f, 0.0f);
-            line_instance.p1 = cur_cell.came_from.pos + glm::vec3(0.0f, 0.2f, 0.0f);
-
-            m_state.explored_paths.push_back(line_instance);
-        }
 
     if (m_state.counter >= m_params.iteration_limit) {
-        // logger().log("Limit exceeded");
         return true;
     }
-    
-    m_state.closed_heap[cur_key] = cur_cell;
 
-    if (almost_equal(
-            cur_cell.pos, 
-            m_state.end_pos,
-            m_params.max_goal_position_error,
-            m_params.max_goal_heading_error_radians,
-            m_params.allow_flying_over_precipices)
-        ) {
+    auto [closed, inserted] = m_state.closed_heap.try_emplace(cur_key, std::move(candidate));
+    if (!inserted) {
+        return false;
+    }
+
+    auto& cur_cell = closed->second;
+    if (!cur_cell.no_parent) {
+        cur_cell.trace_begin = m_state.motion_trace.segments.size();
+        record_motion(cur_cell.came_from, cur_cell.simulated_motion, MotionTraceKind::explored);
+        cur_cell.trace_end = m_state.motion_trace.segments.size();
+
+        if (m_params.track_explored_paths) {
+            const glm::vec3 lift(0.0f, 0.2f, 0.0f);
+            m_state.explored_paths.push_back({
+                .p0 = cur_cell.pos.pos + lift,
+                .p1 = cur_cell.came_from.pos + lift
+            });
+        }
+    }
+
+    const bool near_goal = almost_equal(
+        cur_cell.pos,
+        m_state.end_pos,
+        m_params.max_goal_position_error,
+        m_params.max_goal_heading_error_radians,
+        m_params.allow_flying_over_precipices
+    );
+    const bool accept_near_goal = near_goal && !m_params.require_exact_goal;
+    if (accept_near_goal) {
         m_state.path = reconstruct_path(m_state.closed_heap, cur_cell.pos);
-
         if (!m_params.use_reed_shepps_fallback) {
-            // logger().log("2. Almost equal = true");
             return true;
         }
-
-        std::optional<NonholonomicPos> previous_pos = std::nullopt;
-        if (!cur_cell.no_parent) {
-            previous_pos = cur_cell.came_from;
-        }
-
-        bool status = try_finish_with_reeds_shepp(cur_cell.pos, m_state.end_pos, previous_pos);
-        
-        // if (status)
-        //     logger().log("3. Almost equal = true (with reeds-shepp fallback)");
-        
-        return true;
     }
 
-    if (m_params.use_reed_shepps_fallback || m_params.force_reeds_shepp_shot)
-        if (m_state.counter % m_params.try_reeds_shepp_interval == 0 || m_params.force_reeds_shepp_shot) {
-            m_params.force_reeds_shepp_shot = false;
-            std::optional<NonholonomicPos> previous_pos = std::nullopt;
-            if (!cur_cell.no_parent) {
-                previous_pos = cur_cell.came_from;
-            }
-
-            bool status = try_finish_with_reeds_shepp(cur_cell.pos, m_state.end_pos, previous_pos);
-            if (status) {
-                // logger().log("4. Reeds-shepp shot succeeded");
-                return true;
-            }
+    const int shot_interval = m_params.try_reeds_shepp_interval;
+    const bool periodic_shot = m_params.use_reed_shepps_fallback &&
+        (!m_params.require_exact_goal || m_state.counter != 0) &&
+        shot_interval > 0 && m_state.counter % shot_interval == 0;
+    if (near_goal || periodic_shot || m_state.reeds_shepp_shot_requested) {
+        m_state.reeds_shepp_shot_requested = false;
+        std::optional<NonholonomicPos> previous;
+        if (!cur_cell.no_parent) {
+            previous = cur_cell.came_from;
         }
-    
-    for (int dir = -1; dir <= 1; dir += 2)
-        for (int steer = -1; steer <= 1; steer++) {
-            std::vector<NonholonomicPos> motion = NonholonomicAStar::simulate_motion(cur_cell.pos, steer, dir);
-            // std::vector<NonholonomicPos> simplified_motion = {motion[0], motion[motion.size() - 1]};
+        if (try_finish_with_reeds_shepp(cur_cell.pos, m_state.end_pos, previous)) {
+            return true;
+        }
+        if (accept_near_goal) {
+            return true;
+        }
+    }
 
-            auto adjust_to_ground_start = std::chrono::steady_clock::now();
-            Footprint::PathResult footprint_path = m_footprint->evaluate_path(
+    for (int dir : {-1, 1}) {
+        for (int steer = -1; steer <= 1; ++steer) {
+            const auto motion = simulate_motion(cur_cell.pos, steer, dir);
+            if (motion.empty()) {
+                continue;
+            }
+
+            auto footprint_path = m_footprint->evaluate_path(
                 motion,
                 m_params.max_step_up,
                 m_params.max_drop,
                 m_params.max_y_diff,
                 m_params.allow_flying_over_precipices
             );
-                
-            auto adjust_to_ground_end = std::chrono::steady_clock::now();
-
             if (!footprint_path.is_passible) {
+                record_motion(cur_cell.pos, footprint_path.path, MotionTraceKind::blocked);
                 continue;
             }
 
-            motion = std::move(footprint_path.path);
-
-            float motion_dist = 0;
-            for (int i = 0; i < motion.size() -1; i++) {
-                motion_dist += math_utils::horizontal_distance(motion[i].pos, motion[i+1].pos);
-            }
-            
-            // NonholonomicPos new_pos = simplified_motion[simplified_motion.size() - 1];
-            NonholonomicPos new_pos = motion.back();
-            
-
-            uint64_t new_key = state_key(new_pos);
-            auto heap_it = m_state.closed_heap.find(new_key);
-            if (heap_it != m_state.closed_heap.end()) 
+            const auto& new_pos = footprint_path.path.back();
+            const auto new_key = state_key(new_pos);
+            if (m_state.closed_heap.contains(new_key)) {
                 continue;
-            
-            float new_g = cur_cell.g + motion_dist;
-
-            auto it = m_state.g_score.find(new_key);    
-            if (it != m_state.g_score.end()) {
-                float old_g = it->second;
-                if (old_g <= new_g)
-                    continue;
             }
-            
+
+            float motion_dist = 0.0f;
+            for (std::size_t i = 1; i < footprint_path.path.size(); ++i) {
+                motion_dist += math_utils::horizontal_distance(
+                    footprint_path.path[i - 1].pos,
+                    footprint_path.path[i].pos
+                );
+            }
+            const float new_g = cur_cell.g + motion_dist;
+            const auto previous_cost = m_state.g_score.find(new_key);
+            if (previous_cost != m_state.g_score.end() && previous_cost->second <= new_g) {
+                continue;
+            }
             m_state.g_score[new_key] = new_g;
 
             NonholonomicAStarCell new_cell;
@@ -962,37 +1072,40 @@ bool NonholonomicAStar::find_nonholomic_path_step() {
             new_cell.pos.steer = steer;
             new_cell.pos.dir = dir;
             new_cell.came_from = cur_cell.pos;
-            new_cell.simulated_motion = motion;
-            
-            // for (NonholonomicPos& motion_pos : new_cell.simulated_motion) {
-            //     motion_pos.steer = steer;
-            //     motion_pos.dir = dir;
-            // }
-
-            // if (!new_cell.simulated_motion.empty()) {
-            //     new_cell.simulated_motion.back() = new_pos;
-            // }
-
+            new_cell.simulated_motion = std::move(footprint_path.path);
             new_cell.no_parent = false;
             new_cell.g = new_g;
             new_cell.f = new_g + get_nonholonomic_f(new_cell.pos, m_state.end_pos, cur_cell.pos);
-
-            m_state.pq.push(new_cell);
+            m_state.pq.push(std::move(new_cell));
         }
-        m_state.counter++;
+    }
+    ++m_state.counter;
     return false;
 }
 
-void NonholonomicAStar::find_nonholomic_path() {
+bool NonholonomicAStar::find_nonholomic_path(SearchObserver* observer) {
     LOG_METHOD();
 
     m_nonholonomic_astar_time.start();
-    while (true) {
-        if (find_nonholomic_path_step())
-            break;
+    if (observer && !observer->continue_search(0, m_state.motion_trace, false)) {
+        m_nonholonomic_astar_time.end();
+        return false;
     }
+    while (true) {
+        const auto previous_count = m_state.counter;
+        const bool finished = find_nonholomic_path_step();
+        if ((finished || m_state.counter != previous_count) && observer &&
+            !observer->continue_search(m_state.counter, m_state.motion_trace, finished)) {
+            m_nonholonomic_astar_time.end();
+            return false;
+        }
+        if (finished) {
+            break;
+        }
+    }
+    remove_selected_trace();
     m_nonholonomic_astar_time.end();
-
+    return true;
 }
 
 OccupancyGrid3D& NonholonomicAStar::occupancy_grid() noexcept {

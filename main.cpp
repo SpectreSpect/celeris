@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <cstdint>
 
+#include "autopilot/terrain_path_demo.h"
+#include "autopilot/terrain_route_overlay.h"
 #include "camera/controllers/fps_camera_controller.h"
 #include "imgui_layer.h"
 #include "managers/compute_pass_manager.h"
@@ -16,6 +18,7 @@
 #include "ui_elements/terrain_panel.h"
 #include "voxel_grid_vulkan/voxel_grid.h"
 #include "vulkan_self/vulkan_engine.h"
+#include "vulkan_self/vulkan_submit_context.h"
 
 namespace {
     constexpr int chunk_side = 16;
@@ -103,9 +106,32 @@ int main() {
     Mesh sky_cube = Skybox::create_cube(engine);
     auto sky_material = materials.create_skybox_material(engine, environment);
     Skybox skybox(sky_cube, sky_material, environment, 1.8f);
+
+    Mesh line_quad = TerrainRouteOverlay::create_line_quad(engine);
+    SlotPassInstance line_material(
+        engine,
+        materials.descriptor_pool(),
+        materials.line_mp,
+        sizeof(LineMaterialData),
+        5
+    );
+    TerrainRouteOverlay routes(engine, line_quad, line_material, grid.params().voxel_size);
+    const auto vehicle = load_vehicle_geometry(
+        path_utils::executable_dir() / "configs/vehicles/gazelle_next_sim.yaml"
+    );
+    TerrainPathDemo planning(
+        engine,
+        VulkanSubmitContext(engine.device(), engine.graphics_queue()),
+        compute,
+        grid,
+        routes,
+        vehicle
+    );
+
     Scene scene;
     scene.add(grid);
     scene.add(skybox);
+    scene.add(routes);
     Renderer renderer(engine, frames);
 
     Camera camera({14.5f, 18.0f, 28.5f});
@@ -128,10 +154,32 @@ int main() {
         previous_time = now;
         ui.update_mouse_mode(window);
         ui.begin_frame();
-        panel.update(elapsed, grid.terrain_world_position(camera));
-        flight.update(window, elapsed);
+        planning.poll_result();
+        const auto actions = panel.update(
+            elapsed,
+            grid.terrain_world_position(camera),
+            {planning.has_start(), planning.has_goal(), planning.busy(), planning.status().c_str()}
+        );
+        if (actions.search_speed) {
+            planning.set_search_speed(*actions.search_speed);
+        }
 
-        grid.update_terrain(window, camera, panel.settings());
+        flight.update(window, elapsed);
+        if (planning.busy()) {
+            grid.update_terrain_view(window, camera);
+        } else {
+            grid.update_terrain(window, camera, panel.settings());
+            planning.update_surface(panel.settings(), camera);
+            if (actions.set_start) {
+                planning.set_start(camera);
+            }
+            if (actions.set_goal) {
+                planning.set_goal(camera);
+            }
+            if (actions.build_path && planning.build_path(camera)) {
+                panel.pause_animation();
+            }
+        }
         frames.update_camera(engine.current_frame(), window, camera);
 
         record_frame(engine, renderer, scene, ui, image_index);
@@ -139,5 +187,6 @@ int main() {
         engine.present(image_index);
     }
 
+    planning.stop();
     engine.device().wait_idle();
 }

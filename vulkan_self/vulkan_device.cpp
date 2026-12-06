@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <unordered_map>
 #include <map>
+#include <mutex>
 
 VulkanDevice::VulkanDevice(const VulkanPhysicalDevice& physical_device) {
     LOG_METHOD();
@@ -146,10 +147,30 @@ bool VulkanDevice::supports_shader_float64() const noexcept {
 void VulkanDevice::wait_idle() {
     LOG_METHOD();
 
-    if (m_device != VK_NULL_HANDLE) {
-        VkResult result = vkDeviceWaitIdle(m_device);
-        logger().check(result == VK_SUCCESS, "Failed to wait for logical device idle");
+    if (m_device == VK_NULL_HANDLE) {
+        return;
     }
+
+    std::vector<std::mutex*> mutexes;
+    for (const auto* queues : {
+        &m_graphics_queues, &m_present_queues, &m_compute_queues, &m_transfer_queues
+    }) {
+        for (const auto& queue : *queues) {
+            mutexes.push_back(queue->m_mutex.get());
+        }
+    }
+
+    // Graphics, compute and presentation can refer to the same Vulkan queue.
+    std::ranges::sort(mutexes);
+    mutexes.erase(std::unique(mutexes.begin(), mutexes.end()), mutexes.end());
+    std::vector<std::unique_lock<std::mutex>> locks;
+    locks.reserve(mutexes.size());
+    for (auto* mutex : mutexes) {
+        locks.emplace_back(*mutex);
+    }
+
+    const VkResult result = vkDeviceWaitIdle(m_device);
+    logger().check(result == VK_SUCCESS, "Failed to wait for logical device idle");
 }
 
 const VulkanQueue& VulkanDevice::graphics_queue(uint32_t index) const {

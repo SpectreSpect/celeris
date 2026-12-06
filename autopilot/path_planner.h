@@ -4,6 +4,8 @@
 #include <condition_variable>
 #include <cstdint>
 #include <mutex>
+#include <optional>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -33,12 +35,14 @@ public:
         uint32_t footprint_horizontal_inflation = 1;
         uint32_t footprint_vertical_inflation = 1;
         NonholonomicAStar::NonholonomicAStarDesc nonholonomic_astar;
+        bool publish_search_progress = false;
     };
 
     struct PathPlannerResult {
         PlainAstarData plain_astar_path;
         std::vector<NonholonomicPos> nonholonomic_astar_path;
         std::vector<LineInstance> explored_paths;
+        MotionTrace motion_trace;
         std::vector<NonholonomicPos> unimpended_path;
         AvgTimer total_path_finding_time;
         float total_time_ms = 0.0f;
@@ -49,6 +53,17 @@ public:
         float is_solid_time_ms = 0.0f;
         uint32_t is_solid_count = 0;
         uint64_t generation = 0;
+        uint64_t request_id = 0;
+        std::string error;
+    };
+
+    struct SearchProgress {
+        uint64_t request_id = 0;
+        uint64_t expanded_states = 0;
+        std::optional<std::vector<glm::ivec3>> reference_path;
+        std::vector<TracedMotionSegment> segments;
+        bool trace_truncated = false;
+        bool finished = false;
     };
 
     PathPlanner(
@@ -60,6 +75,15 @@ public:
         const VehicleGeometry& vehicle_geometry,
         const Desc& desc
     );
+
+    PathPlanner(
+        VulkanEngine& engine,
+        VulkanSubmitContext& submit_context,
+        ComputePassManager& compute_pass_manager,
+        VoxelGrid& voxel_grid,
+        PathIntersectionDetector& path_intersection_detector,
+        const VehicleGeometry& vehicle_geometry,
+        const Desc& desc);
     ~PathPlanner() noexcept;
 
     PathPlanner(const PathPlanner&) = delete;
@@ -70,7 +94,19 @@ public:
     void start(VulkanSubmitContext&& submit_context);
     void stop() noexcept;
 
-    void request_path_replan(NonholonomicPos start_pos, NonholonomicPos goal_pos);
+    uint64_t request_path_replan(NonholonomicPos start_pos, NonholonomicPos goal_pos);
+
+    // Applies to planners with live progress enabled. Zero lets an active search run full speed.
+    void set_search_speed(uint32_t expansions_per_second);
+
+    /*
+        Drain pending path samples and the one-time plain A* reference for this request.
+        Counters describe the most recent publication. A stale ID returns an empty result.
+        The final result contains the trimmed trace and supersedes these display deltas.
+        Stopping also marks progress finished and may leave the request without a result.
+    */
+    SearchProgress take_search_progress(uint64_t request_id);
+
     bool request_is_path_impended(VulkanSubmitContext& submit_context);
 
     bool request_adjust_to_ground(
@@ -113,6 +149,8 @@ public:
     uint64_t request_replan_start_count() const noexcept;
 
 private:
+    class LiveSearch;
+
     UnimpendedPathFinder m_unimpended_path_finder;
     PathIntersectionDetector* m_path_intersection_detector = nullptr;
     OccupancyGrid3D m_occupancy_grid;
@@ -129,6 +167,9 @@ private:
     std::thread m_thread;
     bool m_running = false;
     bool m_replan_requested = false;
+    bool m_publish_search_progress;
+    uint32_t m_search_speed = 0;
+    SearchProgress m_search_progress;
     std::atomic_bool m_is_planning = false;
     std::atomic<uint64_t> m_replan_request_count = 0;
     std::atomic<uint64_t> m_replan_start_count = 0;
@@ -136,6 +177,15 @@ private:
     NonholonomicPos m_requested_goal;
 
     void planner_loop(VulkanSubmitContext submit_context);
-    void plan_path(VulkanSubmitContext& submit_context, NonholonomicPos start_pos, NonholonomicPos goal_pos);
+    void plan_path(
+        VulkanSubmitContext& submit_context,
+        NonholonomicPos start_pos,
+        NonholonomicPos goal_pos,
+        uint64_t request_id);
+
+    // The caller holds m_request_mutex.
+    bool is_latest_search(uint64_t request_id) const noexcept;
+
+    void publish_result(PathPlannerResult result);
     std::vector<glm::vec3> current_path_points() const;
 };

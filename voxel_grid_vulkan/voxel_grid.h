@@ -271,6 +271,9 @@ public:
         Camera& camera,
         const terrain::Settings& settings);
 
+    // Rebuild draw commands for the camera in the current origin without changing residency.
+    void update_terrain_view(const Window& window, const Camera& camera);
+
     [[nodiscard]]
     glm::dvec3 terrain_world_position(const Camera& camera) const noexcept;
 
@@ -385,6 +388,11 @@ private:
         VulkanCommandBuffer& commands,
         const TerrainUpdate& update,
         ChunkGenerationStage& initializer);
+
+    void record_terrain_draw(
+        VulkanCommandBuffer& commands,
+        const glm::mat4& view_projection,
+        glm::vec3 camera_position);
 
     std::vector<std::function<void(VulkanCommandBuffer&, VoxelGrid&)>> m_next_to_stream_chunks_sphere_callbacks;
     std::vector<std::function<void(VoxelGrid&)>> m_next_to_update_submit_callbacks;

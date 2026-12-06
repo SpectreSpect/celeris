@@ -35,6 +35,56 @@ namespace {
         ImGui::SetItemTooltip("0%% keeps the relief. At 100%% the surface lies on the XZ plane.");
     }
 
+    TerrainPanel::PlanningActions planning_shortcuts(const TerrainPanel::PlanningState& state) {
+        if (state.busy || ImGui::GetIO().WantTextInput) {
+            return {};
+        }
+
+        return {
+            .set_start = ImGui::IsKeyPressed(ImGuiKey_1, false),
+            .set_goal = ImGui::IsKeyPressed(ImGuiKey_2, false),
+            .build_path = state.has_start && state.has_goal &&
+                ImGui::IsKeyPressed(ImGuiKey_3, false)
+        };
+    }
+
+    void draw_route_legend() {
+        ImGui::TextDisabled("Black  Visited");
+        ImGui::SetItemTooltip("Incoming motion of a state taken from the search queue.");
+        ImGui::SameLine();
+        ImGui::TextColored({1.0f, 0.84f, 0.12f, 1.0f}, "Yellow  Blocked");
+        ImGui::TextColored({1.0f, 0.25f, 0.23f, 1.0f}, "Red  Forward");
+        ImGui::SameLine();
+        ImGui::TextColored({0.36f, 0.60f, 1.0f, 1.0f}, "Blue  Reverse");
+        ImGui::TextColored({0.65f, 1.0f, 0.22f, 1.0f}, "Lime  Reference A*");
+    }
+
+    void draw_planning_actions(
+        const TerrainPanel::PlanningState& state,
+        terrain::Settings& settings,
+        TerrainPanel::PlanningActions& actions)
+    {
+        ImGui::SeparatorText("A*");
+        ImGui::TextWrapped("Fly to a point and look along the desired heading.");
+        ImGui::BeginDisabled(state.busy);
+        if (ImGui::Button("Set start (1)")) {
+            actions.set_start = true;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Set goal (2)")) {
+            actions.set_goal = true;
+        }
+        ImGui::BeginDisabled(!state.has_start || !state.has_goal);
+        if (ImGui::Button("Build path (3)")) {
+            actions.build_path = true;
+        }
+        ImGui::EndDisabled();
+        ImGui::SliderFloat("Max slope", &settings.max_drivable_slope, 0, 5, "%.2f m/m", clamp);
+        ImGui::SetItemTooltip("The planner rejects terrain steeper than this rise over run.");
+        ImGui::Checkbox("Highlight slope obstacles", &settings.show_slope_obstacles);
+        ImGui::EndDisabled();
+    }
+
     void draw_flight_help(glm::dvec3 position) {
         ImGui::SeparatorText("Free flight");
         ImGui::Text("X %.0f   Y %.0f   Z %.0f", position.x, position.y, position.z);
@@ -59,7 +109,35 @@ void TerrainPanel::draw_slice_controls() {
     ImGui::SliderFloat("Speed", &m_slice_speed, 0.01f, 0.75f, "%.2f /s", clamp);
 }
 
-void TerrainPanel::update(float elapsed_seconds, glm::dvec3 world_position) {
+void TerrainPanel::pause_animation() {
+    m_animate = false;
+}
+
+void TerrainPanel::draw_search_speed(PlanningActions& actions) {
+    bool changed = ImGui::Checkbox("Limit search speed", &m_limit_search_speed);
+    if (m_limit_search_speed) {
+        if (ImGui::SliderInt(
+            "States/s",
+            &m_search_speed,
+            1,
+            2000,
+            "%d",
+            clamp | ImGuiSliderFlags_Logarithmic
+        )) {
+            changed = true;
+        }
+        ImGui::SetItemTooltip("Maximum expanded states per second. Adjust while A* runs.");
+    }
+    if (changed) {
+        actions.search_speed = m_limit_search_speed ? static_cast<uint32_t>(m_search_speed) : 0u;
+    }
+}
+
+TerrainPanel::PlanningActions TerrainPanel::update(
+    float elapsed_seconds,
+    glm::dvec3 world_position,
+    const PlanningState& planning)
+{
     ImGui::SetNextWindowPos(ImVec2(18, 18), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowSize(ImVec2(272, 0), ImGuiCond_Always);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12, 10));
@@ -67,17 +145,28 @@ void TerrainPanel::update(float elapsed_seconds, glm::dvec3 world_position) {
     ImGui::PushStyleColor(ImGuiCol_TitleBgActive, ImVec4(0.16f, 0.30f, 0.39f, 1));
     ImGui::PushStyleColor(ImGuiCol_SliderGrab, ImVec4(0.38f, 0.67f, 0.83f, 1));
 
-    if (ImGui::Begin("Perlin terrain", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+    auto actions = planning_shortcuts(planning);
+    if (ImGui::Begin("Terrain planning", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::PushItemWidth(154);
-        draw_field_controls(m_settings);
-        draw_slice_controls();
-        draw_projection_controls(m_settings);
-        ImGui::Separator();
-        if (ImGui::Button("Reset terrain")) {
-            m_settings = {};
-            m_animate = false;
-            m_slice_speed = default_slice_speed;
+        if (ImGui::CollapsingHeader("Perlin noise")) {
+            ImGui::BeginDisabled(planning.busy);
+            draw_field_controls(m_settings);
+            draw_slice_controls();
+            draw_projection_controls(m_settings);
+            if (ImGui::Button("Reset terrain")) {
+                m_settings = {};
+                m_animate = false;
+                m_slice_speed = default_slice_speed;
+            }
+            ImGui::EndDisabled();
         }
+        draw_planning_actions(planning, m_settings, actions);
+        draw_search_speed(actions);
+        if (m_settings.show_slope_obstacles) {
+            ImGui::TextColored({0.85f, 0.25f, 0.60f, 1.0f}, "Magenta  Slope obstacle");
+        }
+        ImGui::TextWrapped("%s", planning.status);
+        draw_route_legend();
         draw_flight_help(world_position);
         ImGui::PopItemWidth();
     }
@@ -85,8 +174,9 @@ void TerrainPanel::update(float elapsed_seconds, glm::dvec3 world_position) {
     ImGui::End();
     ImGui::PopStyleColor(2);
     ImGui::PopStyleVar(2);
-    if (m_animate) {
+    if (m_animate && !planning.busy && !actions.build_path) {
         const float next_slice = m_settings.slice + elapsed_seconds * m_slice_speed;
         m_settings.slice = std::fmod(next_slice, slice_period);
     }
+    return actions;
 }

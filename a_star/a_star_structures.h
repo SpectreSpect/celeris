@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cmath>
+#include <cstddef>
 #include <glm/glm.hpp>
 #include <vector>
 
@@ -76,6 +77,8 @@ struct NonholonomicAStarCell {
     NonholonomicPos pos;
     NonholonomicPos came_from;
     std::vector<NonholonomicPos> simulated_motion;
+    std::size_t trace_begin = 0;
+    std::size_t trace_end = 0;
     bool no_parent = true;
 };
 

@@ -95,7 +95,9 @@ int voxel_y_offset(ivec3 pos, uint max_step_up_u, uint max_drop_u, inout VoxelLo
             ivec3 stand_pos = pos + ivec3(0, dy, 0);
 
             if (!is_blocking_voxel(stand_pos, cache)) {
-                return dy;
+                return is_ground_voxel(stand_pos - ivec3(0, 1, 0), cache)
+                    ? dy
+                    : max_step_up + 1;
             }
         }
 

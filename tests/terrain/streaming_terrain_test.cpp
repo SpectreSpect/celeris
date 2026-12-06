@@ -1,19 +1,28 @@
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <iostream>
 #include <map>
+#include <optional>
 #include <set>
+#include <span>
 #include <stdexcept>
+#include <thread>
+#include <utility>
+#include <vector>
 
+#include "autopilot/path_planner.h"
 #include "camera/camera.h"
 #include "math_utils.h"
 #include "voxel_grid_fixture.h"
+#include "vulkan_self/vulkan_submit_context.h"
 
 namespace {
     constexpr int chunk_side = terrain_test::test_chunk_side;
     using ResidentSlots = std::map<std::uint64_t, std::uint32_t>;
+    using terrain_test::VoxelGridFixture;
 
     void require(bool condition, const char* message) {
         if (!condition) {
@@ -407,6 +416,413 @@ namespace {
         scene.set_render_distance(desc.render_distance);
         scene.checked_slots();
     }
+
+    void check_terrain_view_preserves_residency() {
+        VoxelGridFixture fixture(terrain_test::test_grid_desc(), terrain_test::host_memory);
+        auto& grid = fixture.grid();
+        Camera camera({8, 18, 8});
+        camera.front = glm::normalize(glm::vec3(0, -1, -0.25f));
+        grid.update_terrain(fixture.window(), camera, terrain::Settings{.projection = 1.0f});
+        const auto slots = read_resident_slots(grid);
+        auto& draws = grid.buffers().indirect_cmds;
+        require(draws.read_scalar<std::uint32_t>() > 0, "Downward view cannot see the terrain");
+
+        camera.front = glm::normalize(glm::vec3(0, 1, -0.25f));
+        grid.update_terrain_view(fixture.window(), camera);
+        require(draws.read_scalar<std::uint32_t>() == 0, "Camera turn did not update culling");
+
+        camera.position = {8192, 18, -8192};
+        grid.update_terrain_view(fixture.window(), camera);
+        require(read_resident_slots(grid) == slots, "View-only movement changed resident chunks");
+        require(
+            grid.terrain_world_position(camera) == glm::dvec3(8192, 18, -8192),
+            "View-only movement rebased the terrain"
+        );
+    }
+
+    void check_slope_obstacles() {
+        VoxelGridFixture fixture(terrain_test::test_grid_desc(), terrain_test::host_memory);
+        auto& engine = fixture.engine();
+        auto& grid = fixture.grid();
+        Camera camera({8, 8, 8});
+        terrain::Settings settings{.projection = 1.0f, .max_drivable_slope = 0.31f};
+        grid.update_terrain(fixture.window(), camera, settings);
+        const auto original = grid.read_chunk({0, -1, 0});
+        settings.show_slope_obstacles = true;
+        grid.update_terrain(fixture.window(), camera, settings);
+        const auto overlay = grid.read_chunk({0, -1, 0});
+        const auto air = grid.read_chunk({0, 0, 0});
+        OccupancyGrid3D occupancy(
+            engine.physical_device(), engine.device(), grid, fixture.compute()
+        );
+
+        bool found_blocked = false;
+        bool found_drivable = false;
+        for (int z = 0; z < chunk_side; ++z) {
+            for (int x = 0; x < chunk_side; ++x) {
+                const auto expected = terrain::sample(settings, x, z);
+                for (int y = 0; y < chunk_side; ++y) {
+                    const auto baseline = original.voxel(x, y, z);
+                    const auto highlighted = overlay.voxel(x, y, z);
+                    require(baseline.is_solid(), "The projected surface lost a solid voxel");
+                    require(baseline.type_flags == highlighted.type_flags, "Overlay changed flags");
+                    const bool top = y == chunk_side - 1;
+                    require(
+                        baseline.exceeds_curvature_limit() == (top && expected.slope_obstacle),
+                        "Generated support flag disagrees with terrain slope"
+                    );
+                    require(
+                        (baseline.color != highlighted.color) == (top && expected.slope_obstacle),
+                        "Overlay highlighted the wrong voxels"
+                    );
+                    require(
+                        !air.voxel(x, y, z).exceeds_curvature_limit(),
+                        "Slope obstacles must not add collision to the open air"
+                    );
+                }
+
+                glm::ivec3 stood{x, 0, z};
+                glm::ivec3 climbed{x, -2, z};
+                const bool can_stand = occupancy.adjust_to_ground(stood, 2, 2, 2, false);
+                const bool can_climb = occupancy.adjust_to_ground(climbed, 2, 2, 2, false);
+                require(can_stand == !expected.slope_obstacle, "Invalid slope support from above");
+                require(can_climb == !expected.slope_obstacle, "Wrong support after ascent");
+                found_blocked = found_blocked || !can_stand;
+                found_drivable = found_drivable || can_stand;
+            }
+        }
+        require(found_blocked && found_drivable, "Expected both kinds of slope in the fixture");
+    }
+
+    void check_gpu_guide_rejects_blocked_ascent() {
+        VoxelGridFixture fixture(terrain_test::test_grid_desc(), terrain_test::host_memory);
+        auto& engine = fixture.engine();
+        auto& grid = fixture.grid();
+        Camera camera({1, 1, 1});
+        VulkanSubmitContext submit(engine.device(), engine.graphics_queue());
+        UnimpendedPathFinder guide(
+            engine.physical_device(), engine.device(), submit, fixture.compute(), grid, 4, 8
+        );
+        const VoxelDataGPU solid(1, VOXEL_VISABILITY_FLAG_BIT, 0x000000FFu);
+        struct Writes {
+            glm::uvec4 header;
+            std::array<VoxelWriteGPU, 7> data;
+        };
+        const Writes terrain_writes{
+            {7, 0, 0, 0},
+            {{
+                {{0, -1, 0, 0}, solid, 0, 0},
+                {{1, -1, 1, 0}, solid, 0, 0},
+                {{2, -1, 0, 0}, solid, 0, 0},
+                {{1, -1, 0, 0}, solid, 0, 0},
+                {{1, 0, 0, 0}, solid, 0, 0},
+                {{1, 1, 0, 0}, solid, 0, 0},
+                {{2, -1, 1, 0}, solid, 0, 0}
+            }}
+        };
+        grid.local_voxel_write_list().upload_scalar(terrain_writes);
+        grid.update(fixture.window(), camera);
+        const std::vector<glm::ivec4> detour{{0, 0, 0, 0}, {1, 0, 1, 0}, {2, 0, 0, 0}};
+        require(
+            guide.find_unimpended_path(submit, detour, 2, 2, false).size() == 2,
+            "Guide did not shortcut valid ground"
+        );
+
+        struct Write {
+            glm::uvec4 header;
+            VoxelWriteGPU data;
+        };
+        const VoxelDataGPU blocked(
+            1, VOXEL_VISABILITY_FLAG_BIT | VOXEL_CURVATURE_LIMIT_EXCEEDED_BIT, 0x000000FFu
+        );
+        const Write block_top{{1, 0, 0, 0}, {{1, 1, 0, 0}, blocked, OVERWRITE_BIT, 0}};
+        grid.local_voxel_write_list().upload_scalar(block_top);
+        grid.update(fixture.window(), camera);
+        require(
+            guide.find_unimpended_path(submit, detour, 2, 2, false).size() == 3,
+            "Guide shortcut ascended to blocked support"
+        );
+    }
+
+    using TestClock = std::chrono::steady_clock;
+    using namespace std::chrono_literals;
+
+    void check_next_expansion(NonholonomicAStar& planner) {
+        auto& state = planner.state();
+        const auto size = state.motion_trace.segments.size();
+        const auto count = state.counter;
+        require(!state.pq.empty(), "Expected an open state");
+        const auto incoming = state.pq.top();
+        require(!incoming.no_parent && !incoming.simulated_motion.empty(), "Missing input motion");
+        require(!planner.find_nonholomic_path_step(), "Finished before expanding the child");
+        require(state.counter == count + 1, "The expected child was not expanded");
+
+        glm::vec3 previous = incoming.came_from.pos;
+        std::size_t sample = 0;
+        for (const auto& segment : std::span(state.motion_trace.segments).subspan(size)) {
+            if (segment.kind != MotionTraceKind::explored) {
+                continue;
+            }
+            require(sample < incoming.simulated_motion.size(), "Drew an unexpanded candidate");
+            const auto next = incoming.simulated_motion[sample++].pos;
+            require(segment.from == previous && segment.to == next, "Drew the wrong primitive");
+            previous = next;
+        }
+        require(sample == incoming.simulated_motion.size(), "Lost an expanded motion sample");
+    }
+
+    void check_discarded_entry(NonholonomicAStar& planner, NonholonomicAStarCell entry) {
+        auto& state = planner.state();
+        const auto count = state.counter;
+        const auto size = state.motion_trace.segments.size();
+        entry.f = -1; // Exercise this queue entry on the next step.
+        state.pq.push(std::move(entry));
+        require(!planner.find_nonholomic_path_step(), "Discarded queue entry ended the search");
+        require(state.counter == count, "Expanded a stale or duplicate queue entry");
+        require(state.motion_trace.segments.size() == size, "Drew a stale or duplicate entry");
+    }
+
+    void check_expansion_trace() {
+        VoxelGridFixture fixture(terrain_test::test_grid_desc());
+        auto& engine = fixture.engine();
+        auto& grid = fixture.grid();
+        Camera camera({8, 8, 8});
+        grid.update_terrain(fixture.window(), camera, {.amplitude = 0, .projection = 1});
+        VulkanSubmitContext submit(engine.device(), engine.graphics_queue());
+        OccupancyGrid3D occupancy(
+            engine.physical_device(), engine.device(), grid, fixture.compute()
+        );
+        UnimpendedPathFinder guide(
+            engine.physical_device(), engine.device(), submit, fixture.compute(), grid, 4, 128
+        );
+        const VehicleGeometry vehicle{.size = {1.8f, 1.8f, 4.0f}, .rear_axle_from_rear = 0.8f};
+        Footprint footprint(occupancy, vehicle, 5, 0, 0);
+        NonholonomicAStar::NonholonomicAStarDesc desc;
+        desc.allow_flying_over_precipices = false;
+        desc.max_motion_trace_segments = 2000;
+        desc.iteration_limit = 3;
+        desc.require_exact_goal = true;
+        NonholonomicAStar planner(occupancy, desc, guide, footprint);
+        // Reverse probes cross the edge of the loaded floor. Several forward probes are feasible.
+        planner.initialize(submit, {.pos = {-14.5f, 0, 8.5f}}, {.pos = {15.5f, 0, 8.5f}});
+        require(!planner.find_nonholomic_path_step(), "Root expansion unexpectedly finished");
+        auto& state = planner.state();
+        require(state.counter == 1 && state.pq.size() > 1, "Expected several open children");
+        require(!state.motion_trace.segments.empty(), "Missing the rejected reverse probes");
+        for (const auto& segment : state.motion_trace.segments) {
+            require(segment.kind == MotionTraceKind::blocked, "Root drew viable outgoing probes");
+        }
+
+        const auto first_child = state.pq.top();
+        check_next_expansion(planner);
+        auto stale = state.pq.top();
+        stale.g += 1;
+        check_discarded_entry(planner, stale);
+        check_discarded_entry(planner, first_child);
+        check_next_expansion(planner);
+
+        const auto size = state.motion_trace.segments.size();
+        require(!state.pq.empty(), "Budget test needs remaining candidates");
+        while (!planner.find_nonholomic_path_step()) {
+            require(state.counter == 3, "Exceeded the expansion budget");
+        }
+        require(state.motion_trace.segments.size() == size, "Drew a candidate beyond the budget");
+    }
+
+    void wait_for_planner(TestClock::time_point deadline) {
+        require(TestClock::now() < deadline, "Terrain planning timed out");
+        std::this_thread::sleep_for(2ms);
+    }
+
+    PathPlanner::PathPlannerResult read_result(PathPlanner& planner, std::uint64_t id) {
+        auto result = planner.request_result_snapshot();
+        require(result.request_id == id, "Published the result of a different request");
+        if (!result.error.empty()) {
+            throw std::runtime_error(result.error);
+        }
+        return result;
+    }
+
+    PathPlanner::PathPlannerResult plan(
+        PathPlanner& planner,
+        const NonholonomicPos& start,
+        const NonholonomicPos& goal)
+    {
+        const auto generation = planner.request_result_generation();
+        const auto deadline = TestClock::now() + 15s;
+        const auto id = planner.request_path_replan(start, goal);
+        while (generation == planner.request_result_generation()) {
+            wait_for_planner(deadline);
+        }
+        return read_result(planner, id);
+    }
+
+    struct ObservedSearch {
+        std::vector<TracedMotionSegment> segments;
+        std::optional<std::vector<glm::ivec3>> reference;
+        std::uint64_t expansions = 0;
+        bool finished = false;
+
+        void poll(PathPlanner& planner, std::uint64_t id) {
+            auto update = planner.take_search_progress(id);
+            require(update.request_id == id, "Progress belongs to a different request");
+            require(update.expanded_states >= expansions, "Expansion count went backwards");
+            expansions = update.expanded_states;
+            finished = update.finished;
+            if (update.reference_path) {
+                require(!reference, "Delivered the reference path more than once");
+                reference = std::move(update.reference_path);
+            }
+            segments.insert(segments.end(), update.segments.begin(), update.segments.end());
+        }
+    };
+
+    bool same_segment(const TracedMotionSegment& a, const TracedMotionSegment& b) {
+        return a.kind == b.kind && a.from == b.from && a.to == b.to;
+    }
+
+    bool belongs_to_route(
+        const TracedMotionSegment& segment,
+        const std::vector<NonholonomicPos>& path)
+    {
+        for (std::size_t i = 1; i < path.size(); ++i) {
+            if (segment.from == path[i - 1].pos && segment.to == path[i].pos) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void check_final_trace(
+        const ObservedSearch& live,
+        const PathPlanner::PathPlannerResult& result)
+    {
+        require(live.reference == result.plain_astar_path.path, "Live reference path changed");
+        const auto& kept = result.motion_trace.segments;
+        require(live.segments.size() > kept.size(), "Selected motions remained in the final trace");
+        std::size_t next = 0;
+        for (const auto& segment : live.segments) {
+            if (next < kept.size() && same_segment(segment, kept[next])) {
+                ++next;
+            } else {
+                require(segment.kind == MotionTraceKind::explored, "Pruned a blocked branch");
+                require(
+                    belongs_to_route(segment, result.nonholonomic_astar_path),
+                    "Pruned a motion outside the final route"
+                );
+            }
+        }
+        require(next == kept.size(), "Final trace contains motions missing from the live search");
+    }
+
+    void wait_for_first_branch(PathPlanner& planner, std::uint64_t id, ObservedSearch& live) {
+        const auto deadline = TestClock::now() + 15s;
+        while (live.segments.empty()) {
+            live.poll(planner, id);
+            require(!live.finished, "Search finished before publishing its first branch");
+            if (live.segments.empty()) {
+                wait_for_planner(deadline);
+            }
+        }
+        require(live.reference && !live.reference->empty(), "Live search omitted the A* reference");
+    }
+
+    PathPlanner::PathPlannerResult check_live_search(
+        PathPlanner& planner,
+        const NonholonomicPos& start,
+        const NonholonomicPos& goal)
+    {
+        const auto generation = planner.request_result_generation();
+        planner.set_search_speed(1);
+        const auto began = TestClock::now();
+        const auto id = planner.request_path_replan(start, goal);
+        ObservedSearch live;
+        wait_for_first_branch(planner, id, live);
+        std::this_thread::sleep_for(150ms);
+        live.poll(planner, id);
+        const auto elapsed = std::chrono::duration<double>(TestClock::now() - began).count();
+        require(live.expansions <= elapsed + 2, "Slow search exceeded its configured pace");
+        require(
+            !live.finished && planner.request_result_generation() == generation,
+            "The live trace was only visible after the search ended"
+        );
+
+        const auto paced_expansions = live.expansions;
+        const auto accelerated = TestClock::now();
+        planner.set_search_speed(0);
+        const auto deadline = accelerated + 15s;
+        while (!live.finished || planner.request_result_generation() == generation) {
+            live.poll(planner, id);
+            wait_for_planner(deadline);
+        }
+        const auto seconds = std::chrono::duration<double>(TestClock::now() - accelerated).count();
+        require(
+            live.expansions - paced_expansions > seconds + 1,
+            "Switching the active search to unlimited speed did not accelerate it"
+        );
+
+        const auto extra = planner.take_search_progress(id);
+        require(extra.segments.empty() && !extra.reference_path, "Replayed already consumed work");
+        auto result = read_result(planner, id);
+        check_final_trace(live, result);
+        return result;
+    }
+
+    void check_terrain_path_planning() {
+        terrain_test::VoxelGridFixture fixture(terrain_test::test_grid_desc());
+        auto& engine = fixture.engine();
+        auto& grid = fixture.grid();
+        Camera camera({8, 8, 8});
+        grid.update_terrain(fixture.window(), camera, terrain::Settings{.projection = 1.0f});
+        VulkanSubmitContext submit(engine.device(), engine.graphics_queue());
+        PathIntersectionDetector detector(
+            engine.physical_device(), engine.device(), submit, fixture.compute(), grid, 128
+        );
+        PathPlanner::Desc desc;
+        desc.publish_search_progress = true;
+        desc.footprint_horizontal_inflation = 0;
+        desc.footprint_vertical_inflation = 0;
+        desc.nonholonomic_astar.wheel_base = 2.5f;
+        desc.nonholonomic_astar.allow_flying_over_precipices = false;
+        desc.nonholonomic_astar.max_motion_trace_segments = 20000;
+        desc.nonholonomic_astar.require_exact_goal = true;
+        desc.nonholonomic_astar.use_reed_shepps_fallback = true;
+        const VehicleGeometry vehicle{.size = {1.8f, 1.8f, 4.0f}, .rear_axle_from_rear = 0.8f};
+        PathPlanner planner(engine, submit, fixture.compute(), grid, detector, vehicle, desc);
+        planner.start(std::move(submit));
+
+        const NonholonomicPos start{.pos = {2.5f, 1.0f, 3.5f}};
+        const NonholonomicPos goal{.pos = {13.5f, 1.0f, 9.5f}, .theta = -0.65f};
+        const auto result = check_live_search(planner, start, goal);
+        require(!result.plain_astar_path.path.empty(), "Reference A* route was empty");
+        require(result.nonholonomic_astar_path.size() > 2, "Route did not include motion samples");
+        const auto& last = result.nonholonomic_astar_path.back();
+        require(last.pos == glm::vec3(goal.pos.x, 0, goal.pos.z), "Goal was not reached on terrain");
+        require(last.theta == goal.theta, "Route did not arrive with the requested heading");
+
+        const NonholonomicPos behind{.pos = {-0.5f, 1.0f, 3.5f}};
+        const auto reverse = plan(planner, start, behind);
+        require(reverse.request_id != result.request_id, "New plan reused the old request ID");
+        require(planner.take_search_progress(result.request_id).request_id == 0, "Stale progress");
+        const auto& reverse_path = reverse.nonholonomic_astar_path;
+        const auto min_gear = std::ranges::min_element(reverse_path, {}, &NonholonomicPos::dir);
+        require(min_gear != reverse_path.end() && min_gear->dir < 0, "Reverse gear was lost");
+
+        const auto stationary = plan(planner, start, start);
+        require(stationary.nonholonomic_astar_path.size() == 1, "Stationary route needs one pose");
+
+        planner.set_search_speed(1);
+        const auto canceled = planner.request_path_replan(start, goal);
+        ObservedSearch pending;
+        wait_for_first_branch(planner, canceled, pending);
+        const auto stop_time = TestClock::now();
+        planner.stop();
+        require(TestClock::now() - stop_time < 3s, "Stopping waited for the whole paced search");
+        require(
+            planner.request_result_generation() == stationary.generation,
+            "Canceled search published a completed plan"
+        );
+    }
 }
 
 int main() {
@@ -414,6 +830,11 @@ int main() {
         check_streaming();
         check_world_space_radius();
         check_surface_at_upper_boundary();
+        check_terrain_view_preserves_residency();
+        check_slope_obstacles();
+        check_gpu_guide_rejects_blocked_ascent();
+        check_expansion_trace();
+        check_terrain_path_planning();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

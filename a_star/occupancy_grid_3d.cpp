@@ -493,6 +493,13 @@ bool OccupancyGrid3D::adjust_to_ground(
                 *status = 2;
             return false;
         }
+        // The ascent can end on a different solid voxel than the one it started in.
+        if (!is_standable_ground_voxel(voxel_data(result_pos - glm::ivec3(0, 1, 0)))) {
+            if (status) {
+                *status = 5;
+            }
+            return false;
+        }
     }
     else
         result_pos += glm::ivec3(0, 1, 0);

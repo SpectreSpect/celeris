@@ -61,7 +61,9 @@ namespace terrain {
             .scale = m_settings.scale,
             .slice = m_settings.slice,
             .steep_slope = m_settings.steep_slope,
-            .projection = m_settings.projection
+            .projection = m_settings.projection,
+            .max_drivable_slope = m_settings.max_drivable_slope,
+            .show_slope_obstacles = m_settings.show_slope_obstacles ? 1u : 0u
         });
     }
 }

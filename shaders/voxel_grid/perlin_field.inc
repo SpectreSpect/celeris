@@ -72,9 +72,15 @@ uint terrain_albedo(float noise, float slope_ratio) {
 
 struct TerrainColumn {
     int height;
-    uint color;
+    uint base_color;
     float meters;
+    bool slope_obstacle;
 };
+
+uint terrain_surface_color(TerrainColumn column, bool show_slope_obstacles) {
+    const uint raspberry = 0xB20B59FFu;
+    return show_slope_obstacles && column.slope_obstacle ? raspberry : column.base_color;
+}
 
 TerrainColumn sample_terrain_column(
     ivec2 local_voxel_xz,
@@ -86,7 +92,8 @@ TerrainColumn sample_terrain_column(
     vec2 noise_fraction,
     float slice,
     float steep_slope,
-    float projection)
+    float projection,
+    float max_drivable_slope)
 {
     vec2 horizontal = vec2(local_voxel_xz) * voxel_size_xz / scale + noise_fraction;
     vec3 noise = terrain_noise(noise_lattice_origin, horizontal, slice);
@@ -96,8 +103,9 @@ TerrainColumn sample_terrain_column(
     TerrainColumn column;
     // At full projection the top voxel is -1, with its upper face at world Y = 0.
     column.height = int(floor(meters / voxel_height - projection + 0.5f));
-    column.color = terrain_albedo(level, slope / steep_slope);
+    column.base_color = terrain_albedo(level, slope / steep_slope);
     column.meters = meters;
+    column.slope_obstacle = slope > max_drivable_slope;
     return column;
 }
 

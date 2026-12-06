@@ -223,13 +223,6 @@ void VoxelGrid::record_terrain_update(
     const TerrainUpdate& update,
     ChunkGenerationStage& initializer)
 {
-    m_buffers.indirect_cmds.memory_barrier(
-        commands,
-        VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
-        VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
-        VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-        VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT
-    );
     if (update.changes_chunks()) {
         prepare_mesh_buffers_for_compute(commands);
         if (update.refresh_all && m_terrain_region) {
@@ -240,13 +233,44 @@ void VoxelGrid::record_terrain_update(
         generate_queued_chunks(commands, initializer);
         build_mesh_from_dirty(commands, math_utils::BITS, math_utils::OFFSET, true);
     }
+    record_terrain_draw(commands, update.view_projection, update.local_position);
+}
+
+void VoxelGrid::record_terrain_draw(
+    VulkanCommandBuffer& commands,
+    const glm::mat4& view_projection,
+    glm::vec3 camera_position)
+{
+    m_buffers.indirect_cmds.memory_barrier(
+        commands,
+        VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
+        VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT
+    );
     build_indirect_draw_commands_frustum(
         commands,
-        update.view_projection,
-        update.local_position,
+        view_projection,
+        camera_position,
         math_utils::BITS,
         math_utils::OFFSET
     );
+}
+
+void VoxelGrid::update_terrain_view(const Window& window, const Camera& camera) {
+    std::lock_guard lock(m_compute_mutex);
+    const float aspect = static_cast<float>(window.width()) / window.height();
+    const auto view_projection = camera.get_projection_matrix(aspect) * camera.get_view_matrix();
+    if (view_projection == m_terrain_view_projection) {
+        return;
+    }
+
+    {
+        auto scope = m_command_buffer.begin_scope();
+        record_terrain_draw(m_command_buffer, view_projection, camera.position);
+    }
+    submit_compute_commands();
+    m_terrain_view_projection = view_projection;
 }
 
 void VoxelGrid::update_terrain(

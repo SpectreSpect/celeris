@@ -160,6 +160,8 @@ target_sources(${runtime_target} PRIVATE
   autopilot/gamepad_controller.cpp
   autopilot/vehicle_state_receiver.cpp
   autopilot/path_planner.cpp
+  autopilot/terrain_path_demo.cpp
+  autopilot/terrain_route_overlay.cpp
   autopilot/waypoint_path.cpp
   autopilot/celeris.cpp
   autopilot/celeris_visualizer.cpp

@@ -11,6 +11,7 @@ namespace {
     constexpr std::uint32_t dark_asphalt = 0x020305FFu;
     constexpr std::uint32_t light_asphalt = 0x212529FFu;
     constexpr std::uint32_t sky_blue = 0x0D9DFFFFu;
+    constexpr std::uint32_t slope_mask = 0xB20B59FFu;
 
     void check(bool passed, const char* message) {
         if (!passed) {
@@ -81,6 +82,9 @@ namespace {
         check_sampling_rejected<std::invalid_argument>({.offset_z = nan}, 1);
         check_sampling_rejected<std::invalid_argument>({.slice = infinity}, 1);
         check_sampling_rejected<std::invalid_argument>({.steep_slope = 0}, 1);
+        check_sampling_rejected<std::invalid_argument>({.max_drivable_slope = -1}, 1);
+        check_sampling_rejected<std::invalid_argument>({.max_drivable_slope = nan}, 1);
+        check_sampling_rejected<std::invalid_argument>({.max_drivable_slope = infinity}, 1);
         check_sampling_rejected<std::invalid_argument>({.projection = -0.01f}, 1);
         check_sampling_rejected<std::invalid_argument>({.projection = 1.01f}, 1);
         check_sampling_rejected<std::invalid_argument>({.projection = nan}, 1);
@@ -223,6 +227,12 @@ namespace {
             for (std::size_t i = 0; i < projected.cells.size(); ++i) {
                 const int y = projected.cells[i].y;
                 const int old_y = previous.cells[i].y;
+                const double x = (static_cast<int>(i % size) - size / 2) * voxel_size;
+                const double z = (static_cast<int>(i / size) - size / 2) * voxel_size;
+                check(
+                    terrain::surface_height(settings, x, z, voxel_size) == (y + 1) * voxel_size,
+                    "Route projection missed the visible voxel face"
+                );
                 check(
                     std::min(old_y, -1) <= y && y <= std::max(old_y, -1),
                     "The upper face must move toward the XZ plane"
@@ -253,6 +263,47 @@ namespace {
         return std::hypot(dx, dz) / (2 * step);
     }
 
+    void check_obstacle_threshold() {
+        terrain::Settings settings{.amplitude = 1, .scale = 1, .slice = 0};
+        // At the lattice origin the analytic horizontal gradient is (1, 1).
+        settings.max_drivable_slope = std::sqrt(2.0f);
+        check(!terrain::sample(settings, 0, 0).slope_obstacle, "The limit itself is drivable");
+        settings.max_drivable_slope = std::nextafter(settings.max_drivable_slope, 0.0f);
+        check(terrain::sample(settings, 0, 0).slope_obstacle, "Slope above the limit was accepted");
+
+        const auto original = settings;
+        settings.steep_slope *= 2.0f;
+        settings.show_slope_obstacles = true;
+        settings.max_drivable_slope = 0;
+        check(settings.same_height_field(original), "Slope settings changed the height field");
+        settings.amplitude = 0;
+        check(!settings.same_height_field(original), "Amplitude change missed by height comparison");
+        check(!terrain::sample(settings, 0, 0).slope_obstacle, "Zero slope exceeds a zero limit");
+    }
+
+    void check_obstacle_colors() {
+        terrain::Settings settings;
+        const auto base = terrain::generate(settings, 128, 128);
+        settings.show_slope_obstacles = true;
+        const auto highlighted = terrain::generate(settings, 128, 128);
+        settings.projection = 1;
+        const auto flat = terrain::generate(settings, 128, 128);
+
+        std::size_t blocked = 0;
+        for (std::size_t i = 0; i < base.cells.size(); ++i) {
+            const auto& cell = base.cells[i];
+            const auto& shown = highlighted.cells[i];
+            const auto& projected = flat.cells[i];
+            check(shown.slope_obstacle == cell.slope_obstacle, "Display changed passability");
+            check(shown.y == cell.y, "Display changed surface height");
+            check(shown.color == (cell.slope_obstacle ? slope_mask : cell.color), "Mask mismatch");
+            check(projected.slope_obstacle == cell.slope_obstacle, "Projection changed passability");
+            check(projected.color == shown.color, "Projection changed the slope overlay");
+            blocked += cell.slope_obstacle;
+        }
+        check(blocked > 0 && blocked < base.cells.size(), "Default region needs both slope classes");
+    }
+
     void check_slope_at(float x, float z) {
         terrain::Settings settings;
         const float slope = finite_difference_slope(settings, x, z);
@@ -275,6 +326,11 @@ namespace {
         settings.steep_slope = 0.9f * slope;
         check(terrain::sample(settings, 0, 0).color == sky_blue, "Steep slope did not reach blue");
 
+        settings.max_drivable_slope = 1.1f * slope;
+        check(!terrain::sample(settings, 0, 0).slope_obstacle, "Gentle column was marked blocked");
+        settings.max_drivable_slope = 0.9f * slope;
+        check(terrain::sample(settings, 0, 0).slope_obstacle, "Steep column was marked drivable");
+
         const float height = height_at(settings, 0, 0);
         settings.slice += 0.001f;
         check(std::abs(height_at(settings, 0, 0) - height) < 0.03f, "Discontinuous slice");
@@ -285,6 +341,8 @@ int main() {
     check_voxel_height_range();
     check_invalid_sampling();
     check_palette();
+    check_obstacle_threshold();
+    check_obstacle_colors();
     check_slice_period();
     check_world_units();
     check_world_coordinates();
