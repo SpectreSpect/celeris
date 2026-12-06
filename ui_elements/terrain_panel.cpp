@@ -21,9 +21,18 @@ namespace {
         length_slider("Offset Z", settings.offset_z, -128, 128);
 
         ImGui::SeparatorText("Slope color");
-        ImGui::SliderFloat("Full coral", &settings.steep_slope, 0.1f, 2.0f, "%.2f", clamp);
-        ImGui::SetItemTooltip("The tint starts at half this slope and reaches coral here.");
+        ImGui::SliderFloat("Full blue", &settings.steep_slope, 0.1f, 2.0f, "%.2f", clamp);
+        ImGui::SetItemTooltip("Blue starts at half this slope and reaches full strength here.");
         ImGui::TextDisabled("Slope in metres of rise per metre.");
+    }
+
+    void draw_projection_controls(terrain::Settings& settings) {
+        ImGui::SeparatorText("Projection");
+        float percent = settings.projection * 100.0f;
+        if (ImGui::SliderFloat("Flatten", &percent, 0, 100, "%.0f%%", clamp)) {
+            settings.projection = percent / 100.0f;
+        }
+        ImGui::SetItemTooltip("0%% keeps the relief. At 100%% the surface lies on the XZ plane.");
     }
 
     void draw_flight_help(glm::dvec3 position) {
@@ -62,6 +71,7 @@ void TerrainPanel::update(float elapsed_seconds, glm::dvec3 world_position) {
         ImGui::PushItemWidth(154);
         draw_field_controls(m_settings);
         draw_slice_controls();
+        draw_projection_controls(m_settings);
         ImGui::Separator();
         if (ImGui::Button("Reset terrain")) {
             m_settings = {};

@@ -60,7 +60,8 @@ namespace terrain {
             .amplitude = m_settings.amplitude,
             .scale = m_settings.scale,
             .slice = m_settings.slice,
-            .steep_slope = m_settings.steep_slope
+            .steep_slope = m_settings.steep_slope,
+            .projection = m_settings.projection
         });
     }
 }

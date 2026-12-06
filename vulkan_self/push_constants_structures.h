@@ -138,9 +138,11 @@ struct GeneratePerlinChunksPushConstants {
     float scale;
     float slice;
     float steep_slope;
+    float projection;
 };
 
 static_assert(offsetof(GeneratePerlinChunksPushConstants, amplitude) == 44);
+static_assert(offsetof(GeneratePerlinChunksPushConstants, projection) == 60);
 
 struct FinalizeGenerationPushConstants {
     uint32_t hash_table_size;

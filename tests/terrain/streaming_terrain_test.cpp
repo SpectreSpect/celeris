@@ -54,7 +54,7 @@ namespace {
             const auto& b = original.layers[layer].voxels();
             require(
                 std::equal(a.begin(), a.end(), b.begin(), b.end(), same_voxel),
-                "Reloading the same world chunk changed its voxels"
+                "The same world chunk and settings produced different voxels"
             );
         }
     }
@@ -69,11 +69,12 @@ namespace {
             return;
         }
 
-        // CPU and GPU instructions can round to opposite sides of a half voxel.
+        // Compare the unrounded voxel index. Projection also shrinks the height of its top face.
         const float height = terrain::generate(settings, 1, 1, 1, world.x, world.y).min_height;
+        const float index = height - settings.projection;
         const float boundary = std::min(actual, expected) + 0.5f;
         require(
-            std::abs(actual - expected) == 1 && std::abs(height - boundary) < 0.0001f,
+            std::abs(actual - expected) == 1 && std::abs(index - boundary) < 0.0001f,
             "GPU height disagrees with the world field"
         );
     }
@@ -264,6 +265,60 @@ namespace {
         }
     }
 
+    void check_projected_columns(
+        const ChunkColumn& projected,
+        const ChunkColumn& original,
+        bool full_projection)
+    {
+        bool found_intermediate_height = false;
+        for (int z = 0; z < chunk_side; ++z) {
+            for (int x = 0; x < chunk_side; ++x) {
+                const int old_y = original.surface_height(x, z);
+                const int y = projected.surface_height(x, z);
+                if (full_projection) {
+                    require(y == -1, "The upper face must lie on the XZ plane");
+                } else {
+                    require(
+                        std::min(old_y, -1) <= y && y <= std::max(old_y, -1),
+                        "Projection moved the upper face away from the XZ plane"
+                    );
+                    found_intermediate_height |= y != -1 && y != old_y;
+                }
+                require(
+                    projected.voxel(x, y, z).color == original.voxel(x, old_y, z).color,
+                    "Projection changed the field color"
+                );
+            }
+        }
+        require(full_projection || found_intermediate_height, "No intermediate slope height");
+    }
+
+    void check_projection(StreamingScene& scene, const terrain::Settings& settings) {
+        const auto slots = scene.checked_slots();
+        const auto original = scene.read_column({0, 0});
+
+        auto projected_settings = settings;
+        projected_settings.projection = 0.5f;
+        scene.set_settings(projected_settings);
+        const auto midpoint = scene.read_column({0, 0});
+        check_projected_columns(midpoint, original, false);
+        scene.check_against_field({0, 0});
+        require(scene.checked_slots() == slots, "Projection reallocated resident chunks");
+
+        projected_settings.projection = 1.0f;
+        scene.set_settings(projected_settings);
+        check_projected_columns(scene.read_column({0, 0}), original, true);
+        scene.check_against_field({0, 0});
+        require(scene.checked_slots() == slots, "Projection reallocated resident chunks");
+
+        projected_settings.projection = 0.5f;
+        scene.set_settings(projected_settings);
+        check_same_voxels(scene.read_column({0, 0}), midpoint);
+
+        scene.set_settings(settings);
+        check_same_voxels(scene.read_column({0, 0}), original);
+    }
+
     void check_streaming() {
         const terrain::Settings hills{.scale = 22.0f};
         StreamingScene scene(hills, terrain_test::test_grid_desc());
@@ -273,6 +328,7 @@ namespace {
         const auto baseline = scene.read_column({0, 0});
         scene.check_against_field({0, 0});
         scene.check_against_field({-1, 0});
+        check_projection(scene, hills);
 
         // At the origin chunk centre, six other chunk centres lie exactly on the radius.
         // Moving a quarter metre within this chunk moves several of them outside the sphere.

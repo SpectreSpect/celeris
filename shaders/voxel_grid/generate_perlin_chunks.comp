@@ -24,6 +24,7 @@ layout(push_constant) uniform Parameters {
     float scale;
     float slice;
     float steep_slope;
+    float projection;
 };
 
 void generate_column(
@@ -33,8 +34,16 @@ void generate_column(
     NoiseOrigin noise)
 {
     TerrainColumn column = sample_terrain_column(
-        local_xz, voxel_size.xz, voxel_size.y, amplitude, scale,
-        noise.lattice, noise.fraction, slice, steep_slope
+        local_xz,
+        voxel_size.xz,
+        voxel_size.y,
+        amplitude,
+        scale,
+        noise.lattice,
+        noise.fraction,
+        slice,
+        steep_slope,
+        projection
     );
     VoxelData solid = VoxelData(pack_voxel_type_flags(1u, VOXEL_VISABILITY_FLAG_BIT), column.color);
     VoxelData air = VoxelData(pack_voxel_type_flags(0u, VOXEL_EASY_OVERWRITE_FLAG_BIT), 0u);

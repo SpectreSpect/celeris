@@ -8,9 +8,9 @@
 #include "voxel_grid_vulkan/terrain/perlin_terrain.h"
 
 namespace {
-    constexpr std::uint32_t asphalt = 0x020305FFu;
-    constexpr std::uint32_t sky = 0x0D9DFFFFu;
-    constexpr std::uint32_t coral = 0xFF140BFFu;
+    constexpr std::uint32_t dark_asphalt = 0x020305FFu;
+    constexpr std::uint32_t light_asphalt = 0x212529FFu;
+    constexpr std::uint32_t sky_blue = 0x0D9DFFFFu;
 
     void check(bool passed, const char* message) {
         if (!passed) {
@@ -81,6 +81,9 @@ namespace {
         check_sampling_rejected<std::invalid_argument>({.offset_z = nan}, 1);
         check_sampling_rejected<std::invalid_argument>({.slice = infinity}, 1);
         check_sampling_rejected<std::invalid_argument>({.steep_slope = 0}, 1);
+        check_sampling_rejected<std::invalid_argument>({.projection = -0.01f}, 1);
+        check_sampling_rejected<std::invalid_argument>({.projection = 1.01f}, 1);
+        check_sampling_rejected<std::invalid_argument>({.projection = nan}, 1);
         check_sampling_rejected<std::out_of_range>({.amplitude = 1e10f}, 1);
     }
 
@@ -90,12 +93,13 @@ namespace {
         const auto plain = terrain::generate(settings, 256, 256);
         check(plain.cells.size() == 256 * 256, "Unexpected terrain dimensions");
         check(plain.min_height < 0 && plain.max_height > 0, "Terrain lacks relief");
-        check(count_color(plain, asphalt) > 0, "Lowest terrain did not reach asphalt");
-        check(count_color(plain, sky) > 0, "Highest terrain did not reach sky blue");
+        check(count_color(plain, dark_asphalt) > 0, "Lowest terrain did not reach dark asphalt");
+        check(count_color(plain, light_asphalt) > 0, "Highest terrain did not reach light asphalt");
+        check(count_color(plain, sky_blue) == 0, "Gentle terrain should have no sky-blue tint");
 
         settings.steep_slope = 0.5f;
         const auto colored = terrain::generate(settings, 256, 256);
-        const auto steep = count_color(colored, coral);
+        const auto steep = count_color(colored, sky_blue);
         check(steep > 0 && steep < colored.cells.size() / 2, "Slope tint should pick out a subset");
         for (std::size_t i = 0; i < plain.cells.size(); ++i) {
             check(plain.cells[i].y == colored.cells[i].y, "Palette settings changed terrain shape");
@@ -104,7 +108,7 @@ namespace {
         settings.amplitude = 0;
         const auto flat = terrain::generate(settings, 7, 9);
         check(flat.min_height == 0 && flat.max_height == 0, "Flat terrain range");
-        check(count_color(flat, asphalt) == 63, "Flat terrain should have one asphalt color");
+        check(count_color(flat, dark_asphalt) == 63, "Flat terrain should have one asphalt color");
     }
 
     void check_slice_period() {
@@ -197,6 +201,47 @@ namespace {
         check(!same_cells(here, far), "Terrain repeats after just 256 horizontal noise cells");
     }
 
+    void check_projection() {
+        constexpr int size = 31;
+        constexpr float voxel_size = 0.75f;
+        terrain::Settings settings;
+        const auto original = terrain::generate(settings, size, size, voxel_size);
+        check(
+            original.min_height < -voxel_size && original.max_height > 0,
+            "The reference surface must cross the plane"
+        );
+        auto previous = original;
+        for (float amount : {0.25f, 0.5f, 0.75f, 1.0f}) {
+            settings.projection = amount;
+            const auto projected = terrain::generate(settings, size, size, voxel_size);
+            const auto range = terrain::voxel_height_range(settings, voxel_size);
+            check(
+                std::abs(projected.min_height - (1 - amount) * original.min_height) < 1e-5f &&
+                std::abs(projected.max_height - (1 - amount) * original.max_height) < 1e-5f,
+                "Projection did not interpolate the analytical height range"
+            );
+            for (std::size_t i = 0; i < projected.cells.size(); ++i) {
+                const int y = projected.cells[i].y;
+                const int old_y = previous.cells[i].y;
+                check(
+                    std::min(old_y, -1) <= y && y <= std::max(old_y, -1),
+                    "The upper face must move toward the XZ plane"
+                );
+                check(range.min_y <= y && y <= range.max_y, "Projection exceeds height range");
+                check(
+                    projected.cells[i].color == original.cells[i].color,
+                    "Projection changed the original field color"
+                );
+            }
+            if (amount < 1.0f) {
+                check(!same_cells(previous, projected), "Projection skipped an intermediate step");
+            } else {
+                check(range.min_y == -1 && range.max_y == -1, "Upper face must be in the plane");
+            }
+            previous = projected;
+        }
+    }
+
     float height_at(const terrain::Settings& settings, float x, float z) {
         return terrain::generate(settings, 1, 1, 1.0f, x, z).min_height;
     }
@@ -219,8 +264,16 @@ namespace {
         const auto base = terrain::sample(settings, 0, 0).color;
         settings.steep_slope = 3 * slope;
         check(terrain::sample(settings, 0, 0).color == base, "Gentle slope changed its base color");
+        settings.steep_slope = slope / 0.75f;
+        const auto transition = terrain::sample(settings, 0, 0).color;
+        const auto blue_channel = 0x0000FF00u;
+        check(
+            (base & blue_channel) < (transition & blue_channel) &&
+            (transition & blue_channel) < (sky_blue & blue_channel),
+            "Intermediate slope should blend asphalt and sky blue"
+        );
         settings.steep_slope = 0.9f * slope;
-        check(terrain::sample(settings, 0, 0).color == coral, "Steep slope failed to reach red");
+        check(terrain::sample(settings, 0, 0).color == sky_blue, "Steep slope did not reach blue");
 
         const float height = height_at(settings, 0, 0);
         settings.slice += 0.001f;
@@ -235,6 +288,7 @@ int main() {
     check_slice_period();
     check_world_units();
     check_world_coordinates();
+    check_projection();
     for (float x : {-22.0f, -2.7f, 0.25f, 22.0f}) {
         for (float z : {-17.5f, 0.0f, 8.3f}) {
             check_slope_at(x, z);

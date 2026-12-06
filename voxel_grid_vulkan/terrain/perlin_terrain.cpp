@@ -74,7 +74,8 @@ namespace terrain {
                 uvec2(origin.lattice[0], origin.lattice[1]),
                 vec2(origin.fraction[0], origin.fraction[1]),
                 settings.slice,
-                settings.steep_slope
+                settings.steep_slope,
+                settings.projection
             );
         }
 
@@ -91,15 +92,21 @@ namespace terrain {
             !std::isfinite(settings.slice)) {
             throw std::invalid_argument("Invalid terrain height, slope or slice");
         }
+        if (!std::isfinite(settings.projection) ||
+            settings.projection < 0.0f || settings.projection > 1.0f) {
+            throw std::invalid_argument("Terrain projection must be between zero and one");
+        }
 
         // Per axis the fade-weighted absolute displacement from the corners is at most 1/2.
         const double bound = 1.5 * settings.amplitude / voxel_height;
         if (bound >= std::numeric_limits<int>::max() - 1) {
             throw std::out_of_range("Terrain height exceeds voxel coordinates");
         }
+        const double relief = (1.0 - settings.projection) * bound;
+        // Interpolate the top voxel index towards -1 so its upper face reaches world Y = 0.
         return {
-            static_cast<int>(std::floor(-bound + 0.5)),
-            static_cast<int>(std::floor(bound + 0.5))
+            static_cast<int>(std::floor(-relief - settings.projection + 0.5)),
+            static_cast<int>(std::floor(relief - settings.projection + 0.5))
         };
     }
 

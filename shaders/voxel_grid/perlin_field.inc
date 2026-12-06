@@ -56,20 +56,15 @@ vec3 terrain_noise(uvec2 origin, vec2 horizontal, float slice) {
     return sample_value;
 }
 
-// Linear RGB bytes. The ocean-blue middle stop keeps the foothills saturated.
-// A small berry-red accent keeps the transition from blue to coral chromatic.
+// Linear RGB bytes. Height controls the asphalt shade and slope adds sky blue.
 uint terrain_albedo(float noise, float slope_ratio) {
-    vec3 asphalt = vec3(2.0f, 3.0f, 5.0f);
-    vec3 ocean = vec3(1.0f, 36.0f, 105.0f);
-    vec3 sky = vec3(13.0f, 157.0f, 255.0f);
-    vec3 berry = vec3(109.0f, 7.0f, 59.0f);
-    vec3 coral = vec3(255.0f, 20.0f, 11.0f);
+    const vec3 dark_asphalt = vec3(2.0f, 3.0f, 5.0f);
+    const vec3 light_asphalt = vec3(33.0f, 37.0f, 41.0f);
+    const vec3 sky_blue = vec3(13.0f, 157.0f, 255.0f);
 
-    vec3 base = mix(asphalt, ocean, smoothstep(-0.65f, -0.02f, noise));
-    base = mix(base, sky, smoothstep(-0.02f, 0.65f, noise));
-    float red = smoothstep(0.50f, 1.0f, slope_ratio);
-    vec3 rgb = mix(base, coral, red);
-    rgb = mix(rgb, berry, 1.6f * red * (1.0f - red));
+    vec3 asphalt = mix(dark_asphalt, light_asphalt, smoothstep(-0.65f, 0.65f, noise));
+    float blue = smoothstep(0.50f, 1.0f, slope_ratio);
+    vec3 rgb = mix(asphalt, sky_blue, blue);
 
     uvec3 bytes = uvec3(floor(rgb + 0.5f));
     return (bytes.x << 24) | (bytes.y << 16) | (bytes.z << 8) | 255u;
@@ -82,17 +77,25 @@ struct TerrainColumn {
 };
 
 TerrainColumn sample_terrain_column(
-    ivec2 local_voxel_xz, vec2 voxel_size_xz, float voxel_height,
-    float amplitude, float scale, uvec2 noise_lattice_origin, vec2 noise_fraction,
-    float slice, float steep_slope)
+    ivec2 local_voxel_xz,
+    vec2 voxel_size_xz,
+    float voxel_height,
+    float amplitude,
+    float scale,
+    uvec2 noise_lattice_origin,
+    vec2 noise_fraction,
+    float slice,
+    float steep_slope,
+    float projection)
 {
     vec2 horizontal = vec2(local_voxel_xz) * voxel_size_xz / scale + noise_fraction;
     vec3 noise = terrain_noise(noise_lattice_origin, horizontal, slice);
-    float meters = amplitude * noise.x;
+    float meters = (1.0f - projection) * (amplitude * noise.x);
     float slope = (amplitude / scale) * length(vec2(noise.y, noise.z));
     float level = amplitude > 0.0f ? noise.x : -1.0f;
     TerrainColumn column;
-    column.height = int(floor(meters / voxel_height + 0.5f));
+    // At full projection the top voxel is -1, with its upper face at world Y = 0.
+    column.height = int(floor(meters / voxel_height - projection + 0.5f));
     column.color = terrain_albedo(level, slope / steep_slope);
     column.meters = meters;
     return column;
