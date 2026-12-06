@@ -148,7 +148,8 @@ bool VulkanPhysicalDevice::find_queue_families(
         const bool supports_compute = queue_family.queueFlags & VK_QUEUE_COMPUTE_BIT;
         const bool supports_transfer = queue_family.queueFlags & VK_QUEUE_TRANSFER_BIT;
 
-        if (queue_allocation->graphics.empty() && supports_graphics) {
+        if (queue_allocation->graphics.empty() && supports_graphics &&
+            (!queue_request.graphics_requires_compute || supports_compute)) {
             try_allocate_queues(
                 family_index,
                 queue_request.graphics_count,

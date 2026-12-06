@@ -50,19 +50,12 @@ struct DispatchAdapterPushConstants {
 
 struct alignas(16) StreamSelectChunksPushConstants {
     uint32_t u_chunk_hash_table_size;
-    uint32_t u_max_load_entries;
-    uint32_t _pad0;
-    uint32_t _pad1;
-
-    glm::ivec4 u_chunk_dim;
+    alignas(16) glm::ivec4 u_chunk_dim;
     glm::vec4 u_voxel_size;
-
     glm::vec4 u_cam_pos_local;
-
     int32_t u_radius_chunks;
     uint32_t u_pack_bits;
     int32_t u_pack_offset;
-    uint32_t _pad2;
 };
 
 static_assert(offsetof(StreamSelectChunksPushConstants, u_chunk_dim) == 16);
@@ -78,6 +71,7 @@ struct MeshCountPushConstants {
     uint32_t u_pack_bits;
     int32_t  u_pack_offset;
     uint32_t display_inflated_voxels;
+    uint32_t terrain_surface;
 };
 
 struct MeshAllocPushConstants {
@@ -128,19 +122,57 @@ struct MeshEmitPushConstants {
     uint32_t display_inflated_voxels;
     uint32_t inflated_voxel_color;
     uint32_t inflated_curvature_limit_exceeded_voxel_color;
+    uint32_t terrain_surface;
 };
 
-struct StreamGenerateTerrainPushConstants {
-    glm::ivec4 u_chunk_dim;
-    uint32_t u_voxels_per_chunk;
-
-    uint32_t u_pack_bits;
-    int32_t  u_pack_offset;
-
-    uint32_t u_seed;
-
-    uint32_t u_chunk_hash_table_size;
+struct InitializeChunksPushConstants {
+    glm::uvec4 chunk_size;
 };
+
+struct GeneratePerlinChunksPushConstants {
+    glm::ivec4 chunk_size;
+    glm::vec4 voxel_size;
+    glm::ivec2 first_column;
+    uint32_t pack_bits;
+    float amplitude;
+    float scale;
+    float slice;
+    float steep_slope;
+};
+
+static_assert(offsetof(GeneratePerlinChunksPushConstants, amplitude) == 44);
+
+struct FinalizeGenerationPushConstants {
+    uint32_t hash_table_size;
+    uint32_t pack_bits;
+    int32_t pack_offset;
+};
+
+enum class SelectSurfaceChunksPhase : uint32_t {
+    clear_table,
+    retire,
+    allocate,
+    publish,
+    enqueue
+};
+
+struct SelectSurfaceChunksPushConstants {
+    glm::ivec3 first;
+    SelectSurfaceChunksPhase phase;
+    glm::ivec3 last;
+    uint32_t capacity;
+    glm::vec3 camera;
+    float radius;
+    glm::vec3 previous_camera;
+    float previous_radius;
+    glm::vec3 chunk_size;
+    uint32_t refresh_all;
+    uint32_t hash_table_size;
+    uint32_t pack_bits;
+};
+
+static_assert(offsetof(SelectSurfaceChunksPushConstants, camera) == 32);
+static_assert(offsetof(SelectSurfaceChunksPushConstants, pack_bits) == 84);
 
 struct WriteVoxelsToGridPushConstants {
     glm::ivec4 u_chunk_dim;
@@ -151,7 +183,12 @@ struct WriteVoxelsToGridPushConstants {
     uint32_t u_pack_offset;
     uint32_t u_pack_bits;
     uint32_t u_mark_recently_inserted;
+    alignas(16) glm::ivec4 visible_inflation_negative;
+    glm::ivec4 visible_inflation_positive;
 };
+
+static_assert(offsetof(WriteVoxelsToGridPushConstants, visible_inflation_negative) == 48);
+static_assert(offsetof(WriteVoxelsToGridPushConstants, visible_inflation_positive) == 64);
 
 struct UniquifyVoxelWriteListPushConstants {
     uint32_t u_hash_table_size;

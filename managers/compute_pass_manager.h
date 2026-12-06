@@ -56,7 +56,11 @@ public:
     ComputePass insert_elements_to_voxel_write_list_cp;
     ComputePass add_voxel_write_list_counters_together_cp;
     ComputePass mark_write_chunks_to_generate_cp;
-    ComputePass stream_generate_terrain_cp;
+    ComputePass select_surface_chunks_cp;
+    ComputePass request_chunk_generation_cp;
+    ComputePass initialize_chunks_cp;
+    ComputePass generate_perlin_chunks_cp;
+    ComputePass finalize_generation_cp;
     ComputePass write_voxels_to_grid_cp;
     ComputePass evict_buckets_build_cp;
     ComputePass evict_low_priority_dispatch_adapter_cp;
@@ -146,9 +150,12 @@ public:
     ComputePass create_stream_select_chunks_compute_pass(VulkanDevice& device, VulkanShaderModule& compute_shader_module);
     ComputePass create_insert_elements_to_voxel_write_list_compute_pass(VulkanDevice& device, VulkanShaderModule& compute_shader_module);
     ComputePass create_add_voxel_write_list_counters_together_compute_pass(VulkanDevice& device, VulkanShaderModule& compute_shader_module);
-    ComputePass create_mark_write_chunks_to_generate_compute_pass(VulkanDevice& device, VulkanShaderModule& compute_shader_module);
-    ComputePass create_stream_generate_terrain_compute_pass(VulkanDevice& device, VulkanShaderModule& compute_shader_module);
-    ComputePass create_write_voxels_to_grid_compute_pass(VulkanDevice& device, VulkanShaderModule& compute_shader_module);
+    ComputePass create_storage_compute_pass(
+        VulkanDevice& device,
+        VulkanShaderModule& shader,
+        uint32_t storage_buffer_count,
+        uint32_t push_constant_bytes);
+
     ComputePass create_evict_buckets_build_compute_pass(VulkanDevice& device, VulkanShaderModule& compute_shader_module);
     ComputePass create_evict_low_priority_dispatch_adapter_compute_pass(VulkanDevice& device, VulkanShaderModule& compute_shader_module);
     ComputePass create_evict_low_priority_compute_pass(VulkanDevice& device, VulkanShaderModule& compute_shader_module);

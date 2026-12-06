@@ -1,0 +1,73 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+layout(local_size_x = 256) in;
+
+#include "chunk_pool/generation_batch.inc"
+#include "perlin_field.inc"
+
+struct NoiseOrigin {
+    uvec2 lattice;
+    vec2 fraction;
+};
+
+layout(std430, binding = 3) readonly buffer NoiseOrigins {
+    NoiseOrigin noise_origins[];
+};
+
+layout(push_constant) uniform Parameters {
+    ivec4 chunk_size;
+    vec4 voxel_size;
+    ivec2 first_column;
+    uint pack_bits;
+    float amplitude;
+    float scale;
+    float slice;
+    float steep_slope;
+};
+
+void generate_column(
+    uint first_voxel,
+    ivec2 local_xz,
+    int world_y,
+    NoiseOrigin noise)
+{
+    TerrainColumn column = sample_terrain_column(
+        local_xz, voxel_size.xz, voxel_size.y, amplitude, scale,
+        noise.lattice, noise.fraction, slice, steep_slope
+    );
+    VoxelData solid = VoxelData(pack_voxel_type_flags(1u, VOXEL_VISABILITY_FLAG_BIT), column.color);
+    VoxelData air = VoxelData(pack_voxel_type_flags(0u, VOXEL_EASY_OVERWRITE_FLAG_BIT), 0u);
+
+    uint index = first_voxel + uint(local_xz.x + local_xz.y * chunk_size.x * chunk_size.y);
+    for (int y = 0; y < chunk_size.y; ++y) {
+        voxels[index] = world_y + y <= column.height ? solid : air;
+        index += uint(chunk_size.x);
+    }
+
+    // Keep an unloaded upper neighbour from exposing a horizontal cut through solid terrain.
+    if (world_y + chunk_size.y - 1 < column.height) {
+        uint last_voxel = index - uint(chunk_size.x);
+        voxels[last_voxel].type_flags |= VOXEL_TERRAIN_CONTINUES_ABOVE_BIT << VOXEL_TYPE_BITS;
+    }
+}
+
+void main() {
+    uint id = generation_chunk_id();
+    uvec2 key = uvec2(meta[id].key_lo, meta[id].key_hi);
+    ivec3 position = unpack_key_to_coord(key, 1u << (pack_bits - 1u), pack_bits);
+    ivec2 offset = position.xz - first_column;
+    NoiseOrigin x = noise_origins[offset.x];
+    NoiseOrigin z = noise_origins[offset.y];
+    NoiseOrigin noise = NoiseOrigin(
+        uvec2(x.lattice.x, z.lattice.y),
+        vec2(x.fraction.x, z.fraction.y)
+    );
+
+    uint first_voxel = id * uint(chunk_size.x * chunk_size.y * chunk_size.z);
+    int column_count = chunk_size.x * chunk_size.z;
+    for (int i = int(gl_LocalInvocationIndex); i < column_count; i += int(gl_WorkGroupSize.x)) {
+        ivec2 local_xz = ivec2(i % chunk_size.x, i / chunk_size.x);
+        generate_column(first_voxel, local_xz, position.y * chunk_size.y, noise);
+    }
+}

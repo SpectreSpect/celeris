@@ -1,0 +1,152 @@
+#include "perlin_terrain.h"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <stdexcept>
+
+#include <glm/glm.hpp>
+
+namespace terrain {
+    namespace {
+        using glm::dot;
+        using glm::floor;
+        using glm::fract;
+        using glm::ivec2;
+        using glm::length;
+        using glm::mix;
+        using glm::mod;
+        using glm::smoothstep;
+        using glm::uvec2;
+        using glm::uvec3;
+        using glm::vec2;
+        using glm::vec3;
+        using uint = std::uint32_t;
+
+        // Compile the shader's field evaluation with the matching GLM types on the CPU.
+        #include "../../shaders/voxel_grid/perlin_field.inc"
+
+        struct AxisOrigin {
+            std::uint32_t lattice;
+            float fraction;
+        };
+
+        AxisOrigin split_axis(double position, float offset, float scale) {
+            const double coordinate = (position + offset) / scale;
+            if (!std::isfinite(coordinate)) {
+                throw std::invalid_argument("Terrain noise origin must be finite");
+            }
+
+            constexpr double modulus = 4294967296.0;
+            const double cell = std::floor(coordinate);
+            const double residue = std::fmod(cell, modulus);
+            auto key = static_cast<std::uint32_t>(residue < 0 ? residue + modulus : residue);
+
+            // Rounding a fraction close to one may carry it into the next lattice cell.
+            float fraction = static_cast<float>(coordinate - cell);
+            if (fraction == 1.0f) {
+                ++key;
+                fraction = 0.0f;
+            }
+            return {key, fraction};
+        }
+
+        void validate_noise_transform(const Settings& settings) {
+            if (!std::isfinite(settings.scale) || settings.scale <= 0 ||
+                !std::isfinite(settings.offset_x) || !std::isfinite(settings.offset_z)) {
+                throw std::invalid_argument("Noise scale must be positive and offsets finite");
+            }
+        }
+
+        TerrainColumn sample_world_column(
+            const Settings& settings,
+            double world_x,
+            double world_z,
+            float voxel_size)
+        {
+            const auto origin = noise_origin(settings, world_x, world_z);
+            return sample_terrain_column(
+                ivec2(0),
+                vec2(voxel_size),
+                voxel_size,
+                settings.amplitude,
+                settings.scale,
+                uvec2(origin.lattice[0], origin.lattice[1]),
+                vec2(origin.fraction[0], origin.fraction[1]),
+                settings.slice,
+                settings.steep_slope
+            );
+        }
+
+        double voxel_coordinate(int index, int count, float voxel_size, double center) {
+            return std::fma(static_cast<double>(index - count / 2), voxel_size, center);
+        }
+    }
+
+    VoxelHeightRange voxel_height_range(const Settings& settings, float voxel_height) {
+        validate_noise_transform(settings);
+        if (!std::isfinite(voxel_height) || voxel_height <= 0 ||
+            !std::isfinite(settings.amplitude) || settings.amplitude < 0 ||
+            !std::isfinite(settings.steep_slope) || settings.steep_slope <= 0 ||
+            !std::isfinite(settings.slice)) {
+            throw std::invalid_argument("Invalid terrain height, slope or slice");
+        }
+
+        // Per axis the fade-weighted absolute displacement from the corners is at most 1/2.
+        const double bound = 1.5 * settings.amplitude / voxel_height;
+        if (bound >= std::numeric_limits<int>::max() - 1) {
+            throw std::out_of_range("Terrain height exceeds voxel coordinates");
+        }
+        return {
+            static_cast<int>(std::floor(-bound + 0.5)),
+            static_cast<int>(std::floor(bound + 0.5))
+        };
+    }
+
+    NoiseOrigin noise_origin(const Settings& settings, double origin_x, double origin_z) {
+        validate_noise_transform(settings);
+        const auto x = split_axis(origin_x, settings.offset_x, settings.scale);
+        const auto z = split_axis(origin_z, settings.offset_z, settings.scale);
+        return {{x.lattice, z.lattice}, {x.fraction, z.fraction}};
+    }
+
+    Cell sample(const Settings& settings, std::int64_t world_x, std::int64_t world_z) {
+        voxel_height_range(settings, 1.0f);
+        const auto value = sample_world_column(settings, world_x, world_z, 1.0f);
+        return {value.height, value.color};
+    }
+
+    Surface generate(
+        const Settings& settings,
+        int width,
+        int depth,
+        float voxel_size,
+        double center_x,
+        double center_z)
+    {
+        if (width <= 0 || depth <= 0) {
+            throw std::invalid_argument("Terrain dimensions must be positive");
+        }
+        voxel_height_range(settings, voxel_size);
+
+        Surface surface{
+            width,
+            depth,
+            {},
+            std::numeric_limits<float>::max(),
+            std::numeric_limits<float>::lowest()
+        };
+        surface.cells.reserve(static_cast<std::size_t>(width) * depth);
+        for (int z = 0; z < depth; ++z) {
+            const double world_z = voxel_coordinate(z, depth, voxel_size, center_z);
+            for (int x = 0; x < width; ++x) {
+                const double world_x = voxel_coordinate(x, width, voxel_size, center_x);
+                const auto value = sample_world_column(settings, world_x, world_z, voxel_size);
+                surface.cells.push_back({value.height, value.color});
+                surface.min_height = std::min(surface.min_height, value.meters);
+                surface.max_height = std::max(surface.max_height, value.meters);
+            }
+        }
+        return surface;
+    }
+}

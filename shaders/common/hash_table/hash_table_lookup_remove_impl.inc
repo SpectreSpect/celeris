@@ -3,7 +3,12 @@
 uint HASH_TABLE_PREFIX(lookup_hash_table_slot_id)(SLOT_KEY_TYPE key, bool read_only) {
     uint idx = KEY_HASH_FUNC(key) % HASH_TABLE_SIZE;
 
-    for (uint probe = 0u; probe < MAX_PROBES;) {
+#ifdef READ_ONLY_PROBE_LIMIT
+    uint limit = read_only ? READ_ONLY_PROBE_LIMIT : MAX_PROBES;
+#else
+    uint limit = MAX_PROBES;
+#endif
+    for (uint probe = 0u; probe < limit;) {
         uint state = read_only ? SLOTS_BUFFER[idx].state : atomicAdd(SLOTS_BUFFER[idx].state, 0u);
 
         if (state == SLOT_LOCKED) continue;

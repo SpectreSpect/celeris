@@ -1,0 +1,23 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+layout(local_size_x = 256) in;
+
+#include "../common/buffer_structures.inc"
+
+layout(std430, binding = 0) buffer Metadata { ChunkMeta meta[]; };
+layout(std430, binding = 1) buffer LoadList {
+    uint load_list_counter;
+    uint load_list[];
+};
+layout(push_constant) uniform Parameters { uint capacity; };
+
+#include "chunk_pool/enqueue_generation.inc"
+
+void main() {
+    uint id = gl_GlobalInvocationID.x;
+    if (id < capacity && meta[id].used != 0u) {
+        atomicOr(meta[id].dirty_flags, NEED_GENERATION_FLAG_BIT);
+        enqueue_generation_if_needed(id);
+    }
+}

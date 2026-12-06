@@ -232,6 +232,9 @@ void main()
     ivec3 base_chunk_pos = floor_div(write_voxel, u_chunk_dim.xyz);
     uint cached_chunk_ids[CACHED_CHUNK_COUNT];
     init_cached_chunk_ids(cached_chunk_ids);
+    if (cached_chunk_id(base_chunk_pos, ivec3(0), cached_chunk_ids) == INVALID_ID) {
+        return;
+    }
 
     int min_x = -int(u_negative_x_inflation_size);
     int max_x =  int(u_positive_x_inflation_size);

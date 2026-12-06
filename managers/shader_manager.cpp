@@ -68,7 +68,26 @@ ShaderManager::ShaderManager(VulkanDevice& device)
         insert_elements_to_voxel_write_list_cs(device, path_utils::executable_dir() / "shaders" / "voxel_grid" / "insert_elements_to_voxel_write_list.comp.spv"),
         add_voxel_write_list_counters_together_cs(device, path_utils::executable_dir() / "shaders" / "voxel_grid" / "add_voxel_write_list_counters_together.comp.spv"),
         mark_write_chunks_to_generate_cs(device, path_utils::executable_dir() / "shaders" / "voxel_grid" / "mark_write_chunks_to_generate.comp.spv"),
-        stream_generate_terrain_cs(device, path_utils::executable_dir() / "shaders" / "voxel_grid" / "stream_generate_terrain.comp.spv"),
+        select_surface_chunks_cs(
+            device,
+            path_utils::executable_dir() / "shaders/voxel_grid/select_surface_chunks.comp.spv"
+        ),
+        request_chunk_generation_cs(
+            device,
+            path_utils::executable_dir() / "shaders/voxel_grid/request_chunk_generation.comp.spv"
+        ),
+        initialize_chunks_cs(
+            device,
+            path_utils::executable_dir() / "shaders/voxel_grid/initialize_chunks.comp.spv"
+        ),
+        generate_perlin_chunks_cs(
+            device,
+            path_utils::executable_dir() / "shaders/voxel_grid/generate_perlin_chunks.comp.spv"
+        ),
+        finalize_generation_cs(
+            device,
+            path_utils::executable_dir() / "shaders/voxel_grid/finalize_generation.comp.spv"
+        ),
         write_voxels_to_grid_cs(device, path_utils::executable_dir() / "shaders" / "voxel_grid" / "write_voxels_to_grid.comp.spv"),
         evict_buckets_build_cs(device, path_utils::executable_dir() / "shaders" / "voxel_grid" / "evict_buckets_build.comp.spv"),
         evict_low_priority_dispatch_adapter_cs(device, path_utils::executable_dir() / "shaders" / "voxel_grid" / "evict_low_priority_dispatch_adapter.comp.spv"),

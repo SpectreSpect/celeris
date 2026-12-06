@@ -37,6 +37,7 @@ static constexpr uint32_t VOXEL_EASY_OVERWRITE_FLAG_BIT = 2u; // Определ�
 static constexpr uint32_t VOXEL_INFLATED_BIT = 4u; // Определяет, пересекает ли воксель раздутые видимые воксели
 static constexpr uint32_t VOXEL_CURVATURE_LIMIT_EXCEEDED_BIT = 8u; // Определяет, превышает ли воксель лимит кривизны
 static constexpr uint32_t VOXEL_RECENTLY_INSERTED_BIT = 16u; // Определяет, был ли воксель вставлен в текущем батче записи
+static constexpr uint32_t VOXEL_TERRAIN_CONTINUES_ABOVE_BIT = 32u;
 
 struct alignas(8) VoxelDataGPU {
     uint32_t type_flags;

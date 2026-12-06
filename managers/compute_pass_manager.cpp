@@ -45,9 +45,48 @@ ComputePassManager::ComputePassManager(VulkanDevice& device, ShaderManager& shad
         stream_select_chunks_cp(create_stream_select_chunks_compute_pass(device, shader_manager.stream_select_chunks_cs)),
         insert_elements_to_voxel_write_list_cp(create_insert_elements_to_voxel_write_list_compute_pass(device, shader_manager.insert_elements_to_voxel_write_list_cs)),
         add_voxel_write_list_counters_together_cp(create_add_voxel_write_list_counters_together_compute_pass(device, shader_manager.add_voxel_write_list_counters_together_cs)),
-        mark_write_chunks_to_generate_cp(create_mark_write_chunks_to_generate_compute_pass(device, shader_manager.mark_write_chunks_to_generate_cs)),
-        stream_generate_terrain_cp(create_stream_generate_terrain_compute_pass(device, shader_manager.stream_generate_terrain_cs)),
-        write_voxels_to_grid_cp(create_write_voxels_to_grid_compute_pass(device, shader_manager.write_voxels_to_grid_cs)),
+        mark_write_chunks_to_generate_cp(create_storage_compute_pass(
+            device,
+            shader_manager.mark_write_chunks_to_generate_cs,
+            5,
+            sizeof(MarkWriteChunksToGeneratePushConstants)
+        )),
+        select_surface_chunks_cp(create_storage_compute_pass(
+            device,
+            shader_manager.select_surface_chunks_cs,
+            7,
+            sizeof(SelectSurfaceChunksPushConstants)
+        )),
+        request_chunk_generation_cp(create_storage_compute_pass(
+            device,
+            shader_manager.request_chunk_generation_cs,
+            2,
+            sizeof(uint32_t)
+        )),
+        initialize_chunks_cp(create_storage_compute_pass(
+            device,
+            shader_manager.initialize_chunks_cs,
+            3,
+            sizeof(InitializeChunksPushConstants)
+        )),
+        generate_perlin_chunks_cp(create_storage_compute_pass(
+            device,
+            shader_manager.generate_perlin_chunks_cs,
+            4,
+            sizeof(GeneratePerlinChunksPushConstants)
+        )),
+        finalize_generation_cp(create_storage_compute_pass(
+            device,
+            shader_manager.finalize_generation_cs,
+            5,
+            sizeof(FinalizeGenerationPushConstants)
+        )),
+        write_voxels_to_grid_cp(create_storage_compute_pass(
+            device,
+            shader_manager.write_voxels_to_grid_cs,
+            6,
+            sizeof(WriteVoxelsToGridPushConstants)
+        )),
         evict_buckets_build_cp(create_evict_buckets_build_compute_pass(device, shader_manager.evict_buckets_build_cs)),
         evict_low_priority_dispatch_adapter_cp(create_evict_low_priority_dispatch_adapter_compute_pass(device, shader_manager.evict_low_priority_dispatch_adapter_cs)),
         evict_low_priority_cp(create_evict_low_priority_compute_pass(device, shader_manager.evict_low_priority_cs)),
@@ -544,7 +583,6 @@ ComputePass ComputePassManager::create_stream_select_chunks_compute_pass(VulkanD
     builder.add_storage_buffer(0, ShaderStages::compute); // ChunkHashTable
     builder.add_storage_buffer(1, ShaderStages::compute); // FreeList
     builder.add_storage_buffer(2, ShaderStages::compute); // ChunkMetaBuf
-    builder.add_storage_buffer(3, ShaderStages::compute); // EnqueuedBuf
     builder.add_storage_buffer(4, ShaderStages::compute); // LoadList
     
     builder.add_push_constantsf(sizeof(StreamSelectChunksPushConstants), ShaderStages::compute);
@@ -578,57 +616,18 @@ ComputePass ComputePassManager::create_add_voxel_write_list_counters_together_co
     return create_pass(device, compute_shader_module, builder);
 }
 
-ComputePass ComputePassManager::create_mark_write_chunks_to_generate_compute_pass(VulkanDevice& device, VulkanShaderModule& compute_shader_module) {
-    LOG_METHOD();
-
+ComputePass ComputePassManager::create_storage_compute_pass(
+    VulkanDevice& device,
+    VulkanShaderModule& shader,
+    uint32_t storage_buffer_count,
+    uint32_t push_constant_bytes)
+{
     ComputePassBuilder builder;
-
-    builder.add_storage_buffer(0, ShaderStages::compute); // VoxelsWriteData
-    builder.add_storage_buffer(1, ShaderStages::compute); // LoadList
-    builder.add_storage_buffer(2, ShaderStages::compute); // ChunkHashTable
-    builder.add_storage_buffer(3, ShaderStages::compute); // FreeList
-    builder.add_storage_buffer(4, ShaderStages::compute); // ChunkMetaBuf
-
-    builder.add_push_constantsf(sizeof(MarkWriteChunksToGeneratePushConstants), ShaderStages::compute);
-
-    return create_pass(device, compute_shader_module, builder);
-}
-
-ComputePass ComputePassManager::create_stream_generate_terrain_compute_pass(VulkanDevice& device, VulkanShaderModule& compute_shader_module) {
-    LOG_METHOD();
-
-    ComputePassBuilder builder;
-
-    builder.add_storage_buffer(0, ShaderStages::compute); // ChunkHashTable
-    builder.add_storage_buffer(1, ShaderStages::compute); // LoadList
-    builder.add_storage_buffer(2, ShaderStages::compute); // ChunkVoxels
-    builder.add_storage_buffer(3, ShaderStages::compute); // ChunkMetaBuf
-    builder.add_storage_buffer(4, ShaderStages::compute); // EnqueuedBuf
-    builder.add_storage_buffer(5, ShaderStages::compute); // DirtyListBuf
-    builder.add_storage_buffer(6, ShaderStages::compute); // ToInflateListBuf
-
-    builder.add_push_constantsf(sizeof(StreamGenerateTerrainPushConstants), ShaderStages::compute);
-
-    return create_pass(device, compute_shader_module, builder);
-}
-
-ComputePass ComputePassManager::create_write_voxels_to_grid_compute_pass(VulkanDevice& device, VulkanShaderModule& compute_shader_module) {
-    LOG_METHOD();
-
-    ComputePassBuilder builder;
-
-    builder.add_storage_buffer(0, ShaderStages::compute); // ChunkHashTable
-    builder.add_storage_buffer(1, ShaderStages::compute); // FreeList
-    builder.add_storage_buffer(2, ShaderStages::compute); // ChunkMetaBuf
-    builder.add_storage_buffer(3, ShaderStages::compute); // EnqueuedBuf
-    builder.add_storage_buffer(4, ShaderStages::compute); // DirtyListBuf
-    builder.add_storage_buffer(5, ShaderStages::compute); // VoxelsWriteData
-    builder.add_storage_buffer(6, ShaderStages::compute); // ChunkVoxels
-    builder.add_storage_buffer(7, ShaderStages::compute); // ToInflateListBuf
-
-    builder.add_push_constantsf(sizeof(WriteVoxelsToGridPushConstants), ShaderStages::compute);
-
-    return create_pass(device, compute_shader_module, builder);
+    for (uint32_t binding = 0; binding < storage_buffer_count; ++binding) {
+        builder.add_storage_buffer(binding, ShaderStages::compute);
+    }
+    builder.add_push_constantsf(push_constant_bytes, ShaderStages::compute);
+    return create_pass(device, shader, builder);
 }
 
 ComputePass ComputePassManager::create_evict_buckets_build_compute_pass(VulkanDevice& device, VulkanShaderModule& compute_shader_module) {

@@ -43,8 +43,7 @@ layout(push_constant) uniform VerifyMeshAllocationPushConstants {
 
 // -------------------
 
-void free_chunk_mesh(uint chunk_id_global) {
-    ChunkMeshAlloc a = chunk_alloc_global[chunk_id_global];
+void free_chunk_mesh(ChunkMeshAlloc a) {
     if (a.v_startPage != INVALID_ID) vb_free_pages(a.v_startPage, a.v_order);
     if (a.i_startPage != INVALID_ID) ib_free_pages(a.i_startPage, a.i_order);
 }
@@ -54,9 +53,16 @@ void main() {
     uint dirtyCount = dirty_count;
     if (dirtyIdx >= dirtyCount) return;
 
-    if (is_vb_full != 1u && is_ib_full != 1u) {
-        uint chunkId = dirty_list[dirtyIdx];
-        free_chunk_mesh(chunkId);
-        chunk_alloc_global[chunkId] = chunk_alloc_local[dirtyIdx];
+    uint chunkId = dirty_list[dirtyIdx];
+    ChunkMeshAlloc next = chunk_alloc_local[dirtyIdx];
+    if (is_vb_full != 0u || is_ib_full != 0u ||
+        (next.needV != 0u && next.v_startPage == INVALID_ID) ||
+        (next.needI != 0u && next.i_startPage == INVALID_ID)) {
+        free_chunk_mesh(next);
+        chunk_alloc_global[chunkId].is_valid = 0u;
+        return;
     }
+
+    free_chunk_mesh(chunk_alloc_global[chunkId]);
+    chunk_alloc_global[chunkId] = next;
 }

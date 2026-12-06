@@ -1,0 +1,45 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+layout(local_size_x = 32) in;
+
+#include "../common/buffer_structures.inc"
+#include "../common/utils.inc"
+
+layout(std430, binding = 0) readonly buffer LoadList {
+    uint load_list_counter;
+    uint load_list[];
+};
+layout(std430, binding = 1) buffer Metadata { ChunkMeta meta[]; };
+layout(std430, binding = 2) buffer Enqueued { uint enqueued[]; };
+layout(std430, binding = 3) buffer DirtyMeshes { uint dirty_count; uint dirty_list[]; };
+layout(std430, binding = 4) coherent buffer HashTable {
+    HashTableCounters chunk_hash_table_counters;
+    ChunkHashTableSlot chunk_hash_table_slots[];
+};
+
+layout(push_constant) uniform Parameters {
+    uint u_chunk_hash_table_size;
+    uint u_pack_bits;
+    int u_pack_offset;
+};
+
+#include "chunk_pool/mark_mesh_neighbours.inc"
+
+void main() {
+    // Faces depend on the six adjacent chunks. Ambient occlusion also samples corners.
+    int lane = int(gl_LocalInvocationIndex);
+    if (lane >= 27) {
+        return;
+    }
+    uint id = load_list[gl_WorkGroupID.x];
+    ivec3 offset = ivec3(lane % 3, lane / 3 % 3, lane / 9) - 1;
+    if (offset == ivec3(0)) {
+        mark_dirty_mesh(id);
+        return;
+    }
+
+    uvec2 key = uvec2(meta[id].key_lo, meta[id].key_hi);
+    ivec3 position = unpack_key_to_coord(key, u_pack_offset, u_pack_bits);
+    mark_resident_mesh(position + offset, true);
+}

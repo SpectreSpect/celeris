@@ -10,3 +10,4 @@
 #define VALUE_INIT_FUNC pop_free_chunk_id
 #define INIT_SLOT_CALLBACK init_chunk_meta
 #define MAX_CAS_ATTEMPTS 5u
+#define READ_ONLY_PROBE_LIMIT HASH_TABLE_SIZE

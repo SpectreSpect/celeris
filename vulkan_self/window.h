@@ -32,6 +32,9 @@ public:
 
     GLFWwindow* handle() const;
 
+    [[nodiscard]]
+    bool key_down(int glfw_key) const noexcept;
+
     bool should_close() const;
     void poll_events() const;
 
@@ -59,6 +62,7 @@ private:
 
 private:
     static void resize_callback(GLFWwindow* handle, int width, int height);
+    static void focus_callback(GLFWwindow* handle, int focused);
     static void mouse_callback(GLFWwindow* handle, double xpos, double ypos);
     static void mouse_button_callback(GLFWwindow* handle, int button, int action, int mods);
     static void scroll_callback(GLFWwindow* handle, double xoffset, double yoffset);

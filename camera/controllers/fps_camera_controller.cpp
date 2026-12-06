@@ -1,94 +1,98 @@
 #include "fps_camera_controller.h"
 
-#include <imgui_impl_glfw.h>
-#include <imgui_impl_vulkan.h>
+#include <algorithm>
+#include <cmath>
 
-FPSCameraController::FPSCameraController(Camera& camera) : m_camera(camera) {}
+#include <imgui.h>
 
-void FPSCameraController::update_keyboard(Window& window, float delta_time) {
-    if (window.mouse_state().mode != MouseMode::DISABLED)
-        return;
-
-    float speed_multiplier = 1.0f;
-    if (glfwGetKey(window.handle(), GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS ||
-        glfwGetKey(window.handle(), GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS) {
-        speed_multiplier *= 4.0f;
+namespace {
+    float flight_speed_multiplier(const Window& window) {
+        float multiplier = 1.0f;
+        if (window.key_down(GLFW_KEY_LEFT_SHIFT) || window.key_down(GLFW_KEY_RIGHT_SHIFT)) {
+            multiplier *= 4.0f;
+        }
+        if (window.key_down(GLFW_KEY_LEFT_ALT) || window.key_down(GLFW_KEY_RIGHT_ALT)) {
+            multiplier *= 0.25f;
+        }
+        return multiplier;
     }
-
-    if (glfwGetKey(window.handle(), GLFW_KEY_LEFT_ALT) == GLFW_PRESS ||
-        glfwGetKey(window.handle(), GLFW_KEY_RIGHT_ALT) == GLFW_PRESS) {
-        speed_multiplier *= 0.25f;
-    }
-
-    const float adjusted_delta_time = delta_time * speed_multiplier;
-
-    if (glfwGetKey(window.handle(), GLFW_KEY_W) == GLFW_PRESS) move_forward(adjusted_delta_time);
-    if (glfwGetKey(window.handle(), GLFW_KEY_S) == GLFW_PRESS) move_backward(adjusted_delta_time);
-    if (glfwGetKey(window.handle(), GLFW_KEY_A) == GLFW_PRESS) move_left(adjusted_delta_time);
-    if (glfwGetKey(window.handle(), GLFW_KEY_D) == GLFW_PRESS) move_right(adjusted_delta_time);
-    if (glfwGetKey(window.handle(), GLFW_KEY_SPACE) == GLFW_PRESS) move_up(adjusted_delta_time);
-    if (glfwGetKey(window.handle(), GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS) move_down(adjusted_delta_time);
-
-    if (glfwGetKey(window.handle(), GLFW_KEY_ESCAPE) == GLFW_PRESS)
-        if (window.mouse_state().mode != MouseMode::NORMAL)
-            window.show_cursor();
 }
 
-void FPSCameraController::update_mouse(Window& window, float delta_time) {
-    MouseState mouse_state = window.mouse_state();
+FPSCameraController::FPSCameraController(Camera& camera) : m_camera(camera) {
+    const glm::vec3 front = glm::normalize(camera.front);
+    yaw = glm::degrees(std::atan2(front.z, front.x));
+    pitch = glm::degrees(std::asin(std::clamp(front.y, -1.0f, 1.0f)));
+}
 
-
-    if (mouse_state.left_pressed)
-        if (mouse_state.mode != MouseMode::DISABLED) {
-            window.disable_cursor();
-            first_mouse = true;
-        }
-    
-    if (mouse_state.mode != MouseMode::DISABLED)
+void FPSCameraController::update_keyboard(Window& window, float delta_time) {
+    if (window.mouse_state().mode != MouseMode::DISABLED) {
         return;
-
-    if (!mouse_state.initialized)
-        return;
-    
-    if (first_mouse) {
-        last_x = mouse_state.x;
-        last_y = mouse_state.y;
-        first_mouse = false;
     }
-        
-    float dx = mouse_state.x - last_x;
-    float dy = last_y - mouse_state.y;
 
-    if (dx == 0.0f && dy == 0.0f) 
+    const int forward = window.key_down(GLFW_KEY_W) - window.key_down(GLFW_KEY_S);
+    const int strafe = window.key_down(GLFW_KEY_D) - window.key_down(GLFW_KEY_A);
+    const bool descend = window.key_down(GLFW_KEY_LEFT_CONTROL) ||
+        window.key_down(GLFW_KEY_RIGHT_CONTROL);
+    const int vertical = window.key_down(GLFW_KEY_SPACE) - descend;
+    if (forward == 0 && strafe == 0 && vertical == 0) {
         return;
+    }
 
-    last_x = mouse_state.x; 
-    last_y = mouse_state.y;
-    
-    double xoffset = dx * mouse_sensitivity;
-    double yoffset = dy * mouse_sensitivity;
+    const glm::vec3 right = glm::normalize(glm::cross(m_camera.front, m_camera.up));
+    const glm::vec3 direction = m_camera.front * float(forward) +
+        right * float(strafe) + m_camera.up * float(vertical);
 
-    yaw += xoffset;
-    pitch += yoffset;
+    if (glm::dot(direction, direction) > 0.0f) {
+        const float distance = speed * delta_time * flight_speed_multiplier(window);
+        m_camera.position += glm::normalize(direction) * distance;
+    }
+}
 
-    if (pitch > 89.0f) pitch = 89.0f;
-    if (pitch < -89.0f) pitch = -89.0f;
+void FPSCameraController::update_mouse(Window& window, float) {
+    const bool flying = window.mouse_state().mode == MouseMode::DISABLED;
+    if (!flying) {
+        const auto& io = ImGui::GetIO();
+        if (io.WantCaptureMouse || !ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            return;
+        }
 
-    glm::vec3 front;
-    front.x = cos(glm::radians(yaw)) * cos(glm::radians(pitch));
-    front.y = sin(glm::radians(pitch));
-    front.z = sin(glm::radians(yaw)) * cos(glm::radians(pitch));
-    m_camera.front = glm::normalize(front);
+        window.disable_cursor();
+        first_mouse = true;
+    }
+
+    double x, y;
+    glfwGetCursorPos(window.handle(), &x, &y);
+    if (!first_mouse) {
+        rotate_view(static_cast<float>(x - m_last_x), static_cast<float>(m_last_y - y));
+    }
+    first_mouse = false;
+    m_last_x = x;
+    m_last_y = y;
+}
+
+void FPSCameraController::rotate_view(float delta_x, float delta_y) {
+    yaw = std::remainder(yaw + delta_x * mouse_sensitivity, 360.0f);
+    pitch = std::clamp(pitch + delta_y * mouse_sensitivity, -89.0f, 89.0f);
+
+    const float azimuth = glm::radians(yaw);
+    const float elevation = glm::radians(pitch);
+    m_camera.front = {
+        std::cos(azimuth) * std::cos(elevation),
+        std::sin(elevation),
+        std::sin(azimuth) * std::cos(elevation)
+    };
 }
 
 void FPSCameraController::update(Window& window, float delta_time) {
-    ImGuiIO& io = ImGui::GetIO();
-
-    bool ui_wants_mouse = io.WantCaptureMouse;
-    bool ui_wants_keys  = io.WantCaptureKeyboard;
-
-    if (!ui_wants_mouse && !ui_wants_keys) {
-        update_keyboard(window, delta_time);
-        update_mouse(window, delta_time);
+    if (!glfwGetWindowAttrib(window.handle(), GLFW_FOCUSED) ||
+        window.key_down(GLFW_KEY_ESCAPE)) {
+        if (window.mouse_state().mode == MouseMode::DISABLED) {
+            window.show_cursor();
+        }
+        first_mouse = true;
+        return;
     }
+
+    update_mouse(window, delta_time);
+    update_keyboard(window, delta_time);
 }

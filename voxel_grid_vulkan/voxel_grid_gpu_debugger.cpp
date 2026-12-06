@@ -979,8 +979,7 @@ void VoxelGridGPUDebugger::display_stream_chunks_pipeline_window(VulkanCommandBu
         m_voxel_grid->stream_chunks_sphere(
             command_buffer, 
             camera.position, 
-            -1, 
-            45345345u
+            -1
         );
     }
 
@@ -1154,16 +1153,10 @@ std::vector<VoxelGridGPUDebugger::Task> VoxelGridGPUDebugger::create_generation_
             }
         },
         Task{
-            "generate_terrain()",
+            "generate_queued_chunks()",
             default_tasks_activity_state,
             [&](VulkanCommandBuffer& command_buffer){
-                m_voxel_grid->m_shader_helper.prepare_dispatch_args(
-                    command_buffer,
-                    m_voxel_grid->m_buffers.dispatch_args, 
-                    ValueDispatchArg(m_voxel_grid->vox_per_chunk()),
-                    BufferDispatchArg(&m_voxel_grid->m_buffers.load_list, 0u)
-                );
-                m_voxel_grid->generate_terrain(command_buffer, m_voxel_grid->m_buffers.dispatch_args, 42);
+                m_voxel_grid->generate_empty_chunks(command_buffer);
             }
         },
         Task{

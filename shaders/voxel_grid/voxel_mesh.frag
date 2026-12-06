@@ -1,19 +1,14 @@
 #version 460
 
 layout(location = 0) in vec3 vNormal;
-layout(location = 1) in vec3 vFragPos;
-layout(location = 2) in vec3 vColor;
-layout(location = 3) in float vAO;
+layout(location = 1) in vec3 vColor;
+layout(location = 2) in float vAO;
 
 layout(location = 0) out vec4 FragColor;
 
-// uniform vec3 uViewPos;
-
-layout(set = 1, binding = 0) uniform CameraUniform {
-    mat4 view;
-    mat4 proj;
-    vec4 viewPos;
-} camera_uniform;
+layout(std430, set = 0, binding = 0) readonly buffer Materials {
+    vec4 tints[];
+};
 
 layout(push_constant) uniform PushConstants {
     mat4 model;
@@ -21,31 +16,13 @@ layout(push_constant) uniform PushConstants {
 } pc;
 
 void main() {
-    vec3 light_dir = normalize(vec3(1, 1.5, 1.3));
-    vec3 albedo = vColor;
-    vec3 normal = normalize(vNormal);
+    vec3 tint = tints[pc.material_data_id].rgb;
+    vec3 light = normalize(vec3(-0.45, 0.90, 0.55));
+    float diffuse = max(dot(normalize(vNormal), light), 0.0);
+    float shade = (0.37 + 0.79 * diffuse) * mix(0.55, 1.0, vAO);
+    vec3 linear = vColor * tint * shade;
+    vec3 srgb = mix(1.055 * pow(linear, vec3(1.0 / 2.4)) - 0.055, 12.92 * linear,
+                    lessThanEqual(linear, vec3(0.0031308)));
 
-    float aoA = vAO;
-    float aoD = mix(1.0, aoA, 0.6);
-    
-    
-    vec3 ambientSky = vec3(0.776470588, 0.988235294, 1.0);
-    vec3 ambient = ambientSky * albedo * aoA;
-
-    float up = clamp(normal.y * 0.5 + 0.5, 0.0, 1.0);
-    ambient *= mix(0.6, 1.2, up);
-
-    // Diffuse
-    float diff = max(dot(normal, light_dir), 0.0);
-    vec3 diffuse = diff * albedo * aoD;
-
-    // Specular
-    vec3 view_dir = normalize(camera_uniform.viewPos.xyz - vFragPos);
-    vec3 halfway_dir = normalize(light_dir + view_dir);
-    float spec = pow(max(dot(normal, halfway_dir), 0.0), 70.0);
-    vec3 specular = vec3(0.7) * spec;
-
-    // vec3 color = ambient * 0.8 + specular + diffuse;
-    vec3 color = ambient * 0.8 + specular + diffuse * 0.8;
-    FragColor = vec4(color, 1.0);
+    FragColor = vec4(srgb, 1.0);
 }

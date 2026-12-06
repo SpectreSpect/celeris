@@ -17,6 +17,9 @@
 #include "../vulkan_self/vulkan_command_pool.h"
 #include "../vulkan_self/vulkan_fence.h"
 #include "voxel_grid_structures.h"
+#include "generation/chunk_generation_stage.h"
+#include "terrain/perlin_terrain.h"
+#include "terrain/chunk_render_sphere.h"
 #include "shader_helper/shader_helper.h"
 
 #include "../renderer/render_object.h"
@@ -189,6 +192,7 @@ public:
         VulkanBuffer chunk_mesh_alloc_local;
 
         VulkanBuffer build_indirect_cmds_uniform;
+        VulkanBuffer terrain_noise_origins;
         VulkanBuffer read_chunk_output;
         VulkanBuffer check_footprint_result;
         VulkanBuffer read_and_inflate_chunk_output;
@@ -206,6 +210,16 @@ public:
         const VoxelGridDesc& desc,
         VkMemoryPropertyFlags ssbo_memory_properties = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
     );
+
+    VoxelGrid(
+        const VulkanPhysicalDevice& physical_device,
+        VulkanDevice& device,
+        VulkanQueue& queue,
+        ComputePassManager& compute_pass_manager,
+        SlotPassInstance& material,
+        const VoxelGridDesc& desc,
+        VkMemoryPropertyFlags ssbo_memory_properties = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+
     ~VoxelGrid() noexcept = default;
 
     VoxelGrid(const VoxelGrid&) = delete;
@@ -234,6 +248,32 @@ public:
                               uint32_t point_count, VulkanBuffer& voxel_writes, uint32_t max_write_count,
                               const glm::mat4& source_point_cloud_model = glm::mat4(1.0f));
     
+    /*
+        Additional stages run in insertion order after the scene's base generator.
+        The grid takes ownership. Adding a stage requests regeneration of every
+        resident chunk on the next update. Both methods can be called from update
+        callbacks. Requests made during an update apply to the following one.
+        Regeneration starts from the initializer and replaces previous sensor writes.
+    */
+    void add_chunk_generation_stage(std::unique_ptr<ChunkGenerationStage> stage);
+
+    void invalidate_chunk_generation();
+
+    /*
+        Keep exactly the chunks whose centres are within render_distance metres
+        of the camera in three dimensions. Frustum culling only affects drawing.
+        Use a dedicated grid on the renderer's graphics/compute queue. The pool
+        must hold the resident sphere and its mesh. The camera may be rebased here
+        before uploading its coordinates, which are relative to the render origin.
+    */
+    void update_terrain(
+        Window& window,
+        Camera& camera,
+        const terrain::Settings& settings);
+
+    [[nodiscard]]
+    glm::dvec3 terrain_world_position(const Camera& camera) const noexcept;
+
     void update(Window& window, Camera& camera);
     void set_voxels(VulkanCommandBuffer& command_buffer, const VulkanBuffer& voxel_write_list_src);
     void set_render_distance(float value);
@@ -277,7 +317,11 @@ public:
         PassWriter insert_elements_to_voxel_write_list_pw;
         PassWriter add_voxel_write_list_counters_together_pw;
         PassInstance mark_write_chunks_to_generate_pi;
-        PassInstance stream_generate_terrain_pi;
+        PassInstance initialize_chunks_pi;
+        PassInstance generate_perlin_chunks_pi;
+        PassInstance finalize_generation_pi;
+        PassInstance request_chunk_generation_pi;
+        PassInstance select_surface_chunks_pi;
         PassInstance write_voxels_to_grid_pi;
         PassInstance evict_buckets_build_pi;
         PassWriter evict_low_priority_dispatch_adapter_pw;
@@ -315,6 +359,33 @@ private:
 
     ShaderHelper m_shader_helper;
 
+    ChunkGenerationPipeline m_generation;
+    bool m_regeneration_requested = false;
+    std::optional<terrain::ChunkRenderSphere> m_terrain_region;
+    terrain::Settings m_terrain_settings;
+    bool m_terrain_noise_origins_valid = false;
+    glm::mat4 m_terrain_view_projection{0.0f};
+    glm::dvec2 m_terrain_origin_chunks{0.0};
+
+    void recycle_window_meshes(VulkanCommandBuffer& commands);
+
+    void prepare_mesh_buffers_for_compute(VulkanCommandBuffer& commands);
+
+    struct TerrainUpdate;
+
+    [[nodiscard]]
+    TerrainUpdate prepare_terrain_update(
+        const Camera& camera,
+        float aspect,
+        const terrain::Settings& settings) const;
+
+    void select_terrain_chunks(VulkanCommandBuffer& commands, const TerrainUpdate& update);
+
+    void record_terrain_update(
+        VulkanCommandBuffer& commands,
+        const TerrainUpdate& update,
+        ChunkGenerationStage& initializer);
+
     std::vector<std::function<void(VulkanCommandBuffer&, VoxelGrid&)>> m_next_to_stream_chunks_sphere_callbacks;
     std::vector<std::function<void(VoxelGrid&)>> m_next_to_update_submit_callbacks;
     
@@ -346,6 +417,13 @@ private:
 
     void world_init_gpu();
     void init_mesh_pool();
+
+    void reset_mesh_pool(VulkanCommandBuffer& commands);
+
+    void clear_mesh_pool(VulkanCommandBuffer& commands);
+
+    void seed_mesh_pool(VulkanCommandBuffer& commands);
+
     void submit_compute_commands();
     
     void reset_load_list_counter(VulkanCommandBuffer& command_buffer);
@@ -355,7 +433,15 @@ private:
         VulkanCommandBuffer& command_buffer,
         const VulkanBuffer& dispatch_args
     );
-    void generate_terrain(VulkanCommandBuffer& command_buffer, const VulkanBuffer& dispatch_args, uint32_t seed);
+    void apply_pending_generation_changes();
+
+    void generate_queued_chunks(VulkanCommandBuffer& commands, ChunkGenerationStage& initializer);
+
+    void generate_empty_chunks(VulkanCommandBuffer& commands);
+
+    void request_resident_generation(VulkanCommandBuffer& commands);
+
+    void finalize_generation(VulkanCommandBuffer& commands, const VulkanBuffer& dispatch_args);
     void write_voxels_to_grid(
         VulkanCommandBuffer& command_buffer,
         const VulkanBuffer& dispatch_args
@@ -365,7 +451,10 @@ private:
         const VulkanBuffer& dispatch_args
     );
     void reset_voxel_write_list_counter(VulkanCommandBuffer& command_buffer, VulkanBuffer& voxel_write_list);
-    void stream_chunks_sphere(VulkanCommandBuffer& command_buffer, glm::vec3 cam_world_pos, int radius_chunks, uint32_t seed);
+    void stream_chunks_sphere(
+        VulkanCommandBuffer& commands,
+        glm::vec3 camera_position,
+        int radius_chunks);
     
     void conditional_prepare_rebuild(VulkanCommandBuffer& command_buffer, VulkanBuffer& clear_dispatch_args, VulkanBuffer& fill_dispatch_args);
     void clear_chunk_hash_table(VulkanCommandBuffer& command_buffer, const VulkanBuffer& dispatch_args);
@@ -381,7 +470,12 @@ private:
     void ensure_free_chunks_gpu(VulkanCommandBuffer& command_buffer, glm::vec3 cam_pos, uint32_t pack_bits, int pack_offset);
 
     void mesh_reset(VulkanCommandBuffer& command_buffer, const VulkanBuffer& dispatch_args);
-    void mesh_count(VulkanCommandBuffer& command_buffer, const VulkanBuffer& dispatch_args, uint32_t pack_bits, int pack_offset);
+    void mesh_count(
+        VulkanCommandBuffer& command_buffer,
+        const VulkanBuffer& dispatch_args,
+        uint32_t pack_bits,
+        int pack_offset,
+        bool terrain_surface = false);
 
     void reset_allocation_retry_list(VulkanCommandBuffer& command_buffer, VulkanBuffer& allocation_retry_list);
     void mesh_alloc_buffer(
@@ -414,13 +508,22 @@ private:
     void verify_mesh_allocation(VulkanCommandBuffer& command_buffer, const VulkanBuffer& dispatch_args);
     void prepare_return_free_alloc_nodes(VulkanCommandBuffer& command_buffer, VulkanBuffer& dispatch_args);
     void return_free_alloc_nodes(VulkanCommandBuffer& command_buffer, VulkanBuffer& dispatch_args);
-    void mesh_emit(VulkanCommandBuffer& command_buffer, VulkanBuffer& dispatch_args, uint32_t pack_bits, int pack_offset);
+    void mesh_emit(
+        VulkanCommandBuffer& command_buffer,
+        VulkanBuffer& dispatch_args,
+        uint32_t pack_bits,
+        int pack_offset,
+        bool terrain_surface = false);
     void mesh_finalize(VulkanCommandBuffer& command_buffer, VulkanBuffer& dispatch_args);
     void reset_dirty_count(VulkanCommandBuffer& command_buffer);
     void reset_cmd_count(VulkanCommandBuffer& command_buffer);
     void build_draw_commands(VulkanCommandBuffer& command_buffer, const glm::mat4& view_proj, const glm::vec3& cam_pos, uint32_t pack_bits, int pack_offset);
 
-    void build_mesh_from_dirty(VulkanCommandBuffer& command_buffer, uint32_t pack_bits, int pack_offset);
+    void build_mesh_from_dirty(
+        VulkanCommandBuffer& command_buffer,
+        uint32_t pack_bits,
+        int pack_offset,
+        bool terrain_surface = false);
     void build_indirect_draw_commands_frustum(VulkanCommandBuffer& command_buffer, 
         const glm::mat4& viewProj,
         const glm::vec3& cam_pos,

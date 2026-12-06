@@ -14,11 +14,22 @@ bool voxel_can_emit_faces(uint flags)
            (flags & VOXEL_INFLATED_BIT) != 0u;
 }
 
-uint neighbor_voxel_flags(uint chunkId, ivec3 chunkCoord, ivec3 p, ivec3 d)
+uint neighbor_voxel_flags(
+    uint chunkId,
+    ivec3 chunkCoord,
+    ivec3 p,
+    ivec3 d,
+    uint current_flags)
 {
     bool success;
     VoxelData voxel_data = neighbor_voxel_data(chunkId, chunkCoord, p, d, success);
-    if (!success) return 0u;
+    if (!success) {
+        bool continues_above = (current_flags & VOXEL_TERRAIN_CONTINUES_ABOVE_BIT) != 0u;
+        if (terrain_surface != 0u && (d.y <= 0 || continues_above)) {
+            return VOXEL_VISABILITY_FLAG_BIT;
+        }
+        return 0u;
+    }
 
     return read_voxel_flags(voxel_data.type_flags);
 }

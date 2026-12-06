@@ -21,6 +21,7 @@ Window::Window(const GlfwContext&, uint32_t width, uint32_t height, std::string_
 
     glfwSetWindowUserPointer(m_window, this);
     glfwSetFramebufferSizeCallback(m_window, resize_callback);
+    glfwSetWindowFocusCallback(m_window, focus_callback);
     glfwSetCursorPosCallback(m_window, mouse_callback);
     glfwSetMouseButtonCallback(m_window, mouse_button_callback);
     glfwSetScrollCallback(m_window, scroll_callback);
@@ -67,6 +68,10 @@ GLFWwindow* Window::handle() const {
 bool Window::should_close() const {
     // LOG_METHOD();
     return glfwWindowShouldClose(m_window);
+}
+
+bool Window::key_down(int glfw_key) const noexcept {
+    return glfwGetKey(m_window, glfw_key) == GLFW_PRESS;
 }
 
 void Window::poll_events() const {
@@ -144,6 +149,13 @@ void Window::resize_callback(GLFWwindow* handle, int width, int height) {
     window->m_width = width;
     window->m_height = height;
     window->is_window_resized = true;
+}
+
+void Window::focus_callback(GLFWwindow* handle, int focused) {
+    auto* window = static_cast<Window*>(glfwGetWindowUserPointer(handle));
+    if (!focused && window && window->m_mouse_state.mode == MouseMode::DISABLED) {
+        window->show_cursor();
+    }
 }
 
 void Window::mouse_callback(GLFWwindow* handle, double xpos, double ypos) {

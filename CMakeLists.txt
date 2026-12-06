@@ -19,8 +19,25 @@ find_package(Vulkan REQUIRED)
 find_package(Threads REQUIRED)
 find_package(yaml-cpp REQUIRED)
 
-add_executable(app
-  main.cpp
+include(CTest)
+option(CELERIS_BUILD_GPU_TESTS "Build Vulkan integration tests (require a display)" OFF)
+
+add_executable(app main.cpp)
+if(BUILD_TESTING AND CELERIS_BUILD_GPU_TESTS)
+  add_library(celeris_runtime OBJECT)
+  target_link_libraries(app PRIVATE celeris_runtime)
+  set(runtime_target celeris_runtime)
+else()
+  set(runtime_target app)
+endif()
+
+target_sources(${runtime_target} PRIVATE
+  ui_elements/terrain_panel.cpp
+  voxel_grid_vulkan/generation/chunk_generation_stage.cpp
+  voxel_grid_vulkan/terrain/perlin_chunk_generator.cpp
+  voxel_grid_vulkan/terrain/perlin_terrain.cpp
+  voxel_grid_vulkan/terrain/chunk_render_sphere.cpp
+  voxel_grid_vulkan/terrain/terrain_streaming.cpp
   stb_image_impl.cpp
   vulkan_self/vulkan_engine.cpp
   vulkan_self/colored_string/colored_string.cpp
@@ -182,14 +199,14 @@ add_executable(app
   autopilot/trajectory/trapezoidal_motion_profile_1d.cpp
 )
 
-target_compile_features(app PRIVATE cxx_std_20)
+target_compile_features(${runtime_target} PUBLIC cxx_std_20)
 
-target_compile_definitions(app PRIVATE
+target_compile_definitions(${runtime_target} PUBLIC
   CELERIS_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
 )
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  target_compile_options(app PRIVATE
+  target_compile_options(${runtime_target} PRIVATE
     -fdiagnostics-color=always
     -fdiagnostics-show-option
     -fdiagnostics-show-caret
@@ -213,7 +230,7 @@ if(NOT imgui_POPULATED)
   FetchContent_MakeAvailable(imgui)
 endif()
 
-target_sources(app PRIVATE
+target_sources(${runtime_target} PRIVATE
   ${imgui_SOURCE_DIR}/imgui.cpp
   ${imgui_SOURCE_DIR}/imgui_draw.cpp
   ${imgui_SOURCE_DIR}/imgui_tables.cpp
@@ -224,7 +241,7 @@ target_sources(app PRIVATE
   ${imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp
 )
 
-target_include_directories(app PRIVATE
+target_include_directories(${runtime_target} PUBLIC
   ${imgui_SOURCE_DIR}
   ${imgui_SOURCE_DIR}/backends
 )
@@ -279,87 +296,41 @@ file(GLOB_RECURSE SHADER_INCLUDE_FILES CONFIGURE_DEPENDS
   "${SHADERS_SRC_DIR}/*.inc"
 )
 
+function(compile_vulkan_shader source output)
+  get_filename_component(output_dir "${output}" DIRECTORY)
+  if(VULKAN_SHADER_COMPILER_KIND STREQUAL "glslangValidator")
+    set(vulkan_flags -V)
+  endif()
+  add_custom_command(
+    OUTPUT "${output}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${output_dir}"
+    COMMAND "${VULKAN_SHADER_COMPILER}" ${vulkan_flags} "-I${SHADERS_SRC_DIR}"
+            ${ARGN} "${source}" -o "${output}"
+    DEPENDS "${source}" ${SHADER_INCLUDE_FILES}
+    COMMENT "Compiling shader ${output}"
+    VERBATIM
+  )
+endfunction()
+
 set(SPIRV_OUTPUTS)
-
-foreach(SHADER ${SHADER_SOURCES})
-  file(RELATIVE_PATH SHADER_REL_PATH "${SHADERS_SRC_DIR}" "${SHADER}")
-
-  set(SPIRV_OUTPUT "${SHADERS_BUILD_DIR}/${SHADER_REL_PATH}.spv")
-
-  get_filename_component(SPIRV_OUTPUT_DIR "${SPIRV_OUTPUT}" DIRECTORY)
-
-  if(VULKAN_SHADER_COMPILER_KIND STREQUAL "glslc")
-    add_custom_command(
-      OUTPUT "${SPIRV_OUTPUT}"
-      COMMAND ${CMAKE_COMMAND} -E make_directory "${SPIRV_OUTPUT_DIR}"
-      COMMAND "${VULKAN_SHADER_COMPILER}"
-              "-I${SHADERS_SRC_DIR}"
-              "${SHADER}"
-              -o "${SPIRV_OUTPUT}"
-      DEPENDS "${SHADER}" ${SHADER_INCLUDE_FILES}
-      COMMENT "Compiling shader ${SHADER_REL_PATH}"
-      VERBATIM
-    )
-  else()
-    add_custom_command(
-      OUTPUT "${SPIRV_OUTPUT}"
-      COMMAND ${CMAKE_COMMAND} -E make_directory "${SPIRV_OUTPUT_DIR}"
-      COMMAND "${VULKAN_SHADER_COMPILER}"
-              -V
-              "-I${SHADERS_SRC_DIR}"
-              "${SHADER}"
-              -o "${SPIRV_OUTPUT}"
-      DEPENDS "${SHADER}" ${SHADER_INCLUDE_FILES}
-      COMMENT "Compiling shader ${SHADER_REL_PATH}"
-      VERBATIM
-    )
-  endif()
-
-  list(APPEND SPIRV_OUTPUTS "${SPIRV_OUTPUT}")
+foreach(shader IN LISTS SHADER_SOURCES)
+  file(RELATIVE_PATH relative_path "${SHADERS_SRC_DIR}" "${shader}")
+  set(output "${SHADERS_BUILD_DIR}/${relative_path}.spv")
+  compile_vulkan_shader("${shader}" "${output}")
+  list(APPEND SPIRV_OUTPUTS "${output}")
 endforeach()
 
-set(GICP_FP32_SHADERS
-  "gicp_step.comp"
-  "gicp_reduce.comp"
-)
-
-foreach(GICP_SHADER_REL_PATH ${GICP_FP32_SHADERS})
-  set(GICP_SHADER "${SHADERS_SRC_DIR}/${GICP_SHADER_REL_PATH}")
-  string(REPLACE ".comp" "_fp32.comp" GICP_FP32_REL_PATH "${GICP_SHADER_REL_PATH}")
-  set(GICP_FP32_OUTPUT "${SHADERS_BUILD_DIR}/${GICP_FP32_REL_PATH}.spv")
-  get_filename_component(GICP_FP32_OUTPUT_DIR "${GICP_FP32_OUTPUT}" DIRECTORY)
-
-  if(VULKAN_SHADER_COMPILER_KIND STREQUAL "glslc")
-    add_custom_command(
-      OUTPUT "${GICP_FP32_OUTPUT}"
-      COMMAND ${CMAKE_COMMAND} -E make_directory "${GICP_FP32_OUTPUT_DIR}"
-      COMMAND "${VULKAN_SHADER_COMPILER}"
-              "-I${SHADERS_SRC_DIR}"
-              "-DGICP_USE_FLOAT32"
-              "${GICP_SHADER}"
-              -o "${GICP_FP32_OUTPUT}"
-      DEPENDS "${GICP_SHADER}" ${SHADER_INCLUDE_FILES}
-      COMMENT "Compiling fp32 GICP shader ${GICP_FP32_REL_PATH}"
-      VERBATIM
-    )
-  else()
-    add_custom_command(
-      OUTPUT "${GICP_FP32_OUTPUT}"
-      COMMAND ${CMAKE_COMMAND} -E make_directory "${GICP_FP32_OUTPUT_DIR}"
-      COMMAND "${VULKAN_SHADER_COMPILER}"
-              -V
-              "-I${SHADERS_SRC_DIR}"
-              "-DGICP_USE_FLOAT32"
-              "${GICP_SHADER}"
-              -o "${GICP_FP32_OUTPUT}"
-      DEPENDS "${GICP_SHADER}" ${SHADER_INCLUDE_FILES}
-      COMMENT "Compiling fp32 GICP shader ${GICP_FP32_REL_PATH}"
-      VERBATIM
-    )
-  endif()
-
-  list(APPEND SPIRV_OUTPUTS "${GICP_FP32_OUTPUT}")
+foreach(shader_name IN ITEMS gicp_step gicp_reduce)
+  set(output "${SHADERS_BUILD_DIR}/${shader_name}_fp32.comp.spv")
+  compile_vulkan_shader("${SHADERS_SRC_DIR}/${shader_name}.comp" "${output}" -DGICP_USE_FLOAT32)
+  list(APPEND SPIRV_OUTPUTS "${output}")
 endforeach()
+
+if(BUILD_TESTING AND CELERIS_BUILD_GPU_TESTS)
+  set(output "${SHADERS_BUILD_DIR}/tests/chunk_generation_order.comp.spv")
+  compile_vulkan_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/terrain/chunk_generation_order.comp" "${output}")
+  list(APPEND SPIRV_OUTPUTS "${output}")
+endif()
 
 add_custom_target(compile_shaders ALL
   COMMAND ${CMAKE_COMMAND} -E make_directory "${SHADERS_BUILD_DIR}"
@@ -405,7 +376,7 @@ endif()
 
 # ---------------- Link libraries ----------------
 
-target_link_libraries(app PRIVATE
+target_link_libraries(${runtime_target} PUBLIC
   glfw
   GLEW::GLEW
   glm::glm
@@ -416,6 +387,35 @@ target_link_libraries(app PRIVATE
 )
 
 if(WIN32)
-  target_compile_definitions(app PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+  target_compile_definitions(${runtime_target} PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)
   set_target_properties(app PROPERTIES WIN32_EXECUTABLE OFF)
+endif()
+
+if(BUILD_TESTING)
+  add_executable(perlin_terrain_test
+    tests/terrain/perlin_terrain_test.cpp
+    voxel_grid_vulkan/terrain/perlin_terrain.cpp
+  )
+  target_compile_features(perlin_terrain_test PRIVATE cxx_std_20)
+  target_link_libraries(perlin_terrain_test PRIVATE glm::glm)
+  target_include_directories(perlin_terrain_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  add_test(NAME perlin_terrain COMMAND perlin_terrain_test)
+endif()
+
+if(BUILD_TESTING AND CELERIS_BUILD_GPU_TESTS)
+  function(add_voxel_gpu_test name source)
+    add_executable(${name}_test tests/terrain/${source})
+    target_link_libraries(${name}_test PRIVATE celeris_runtime)
+    target_include_directories(${name}_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    # The app stages shaders next to the executable, including on multi-config builds.
+    add_dependencies(${name}_test app)
+    add_test(NAME ${name} COMMAND ${name}_test)
+    set_tests_properties(${name} PROPERTIES
+      LABELS gpu
+      FAIL_REGULAR_EXPRESSION "Validation Error:"
+    )
+  endfunction()
+
+  add_voxel_gpu_test(streaming_terrain streaming_terrain_test.cpp)
+  add_voxel_gpu_test(chunk_generation chunk_generation_test.cpp)
 endif()

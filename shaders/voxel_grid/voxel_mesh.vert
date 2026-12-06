@@ -4,9 +4,6 @@ layout(location = 0) in vec4 aPos;      // из vb[].pos (vec4)
 layout(location = 1) in uint aColor;    // из vb[].color (RGBA8)
 layout(location = 2) in uint aFace;     // из vb[].face (0..5)
 
-// uniform mat4 uWorld;
-// uniform mat4 uProjView;
-
 layout(set = 1, binding = 0) uniform CameraUniform {
     mat4 view;
     mat4 proj;
@@ -19,9 +16,8 @@ layout(push_constant) uniform PushConstants {
 } pc;
 
 layout(location = 0) out vec3 vNormal;
-layout(location = 1) out vec3 vFragPos;
-layout(location = 2) out vec3 vColor;
-layout(location = 3) out float vAO;
+layout(location = 1) out vec3 vColor;
+layout(location = 2) out float vAO;
 
 vec3 face_normal(uint f) {
     // face: 0=+X,1=-X,2=+Y,3=-Y,4=+Z,5=-Z
@@ -44,7 +40,6 @@ void main() {
     mat4 proj_view = camera_uniform.proj * camera_uniform.view;
 
     vec4 worldPos4 = pc.model * aPos;
-    vFragPos = worldPos4.xyz;
 
     mat3 normalMat = mat3(transpose(inverse(pc.model)));
     vNormal = normalize(normalMat * face_normal(aFace));

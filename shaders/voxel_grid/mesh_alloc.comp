@@ -115,8 +115,21 @@ void main() {
 
     uint bStart = bb_alloc_pages(bOrder);
     if (bStart == INVALID_ID) {
+        // A dirty-list slot can describe a different chunk on the next rebuild.
+        // Keep the requested size so verification can distinguish failure from an empty mesh.
+        if (is_vb_phase) {
+            chunk_alloc_local[dirtyIdx].v_startPage = INVALID_ID;
+            chunk_alloc_local[dirtyIdx].v_order = 0u;
+            chunk_alloc_local[dirtyIdx].needV = needB;
+        } else {
+            chunk_alloc_local[dirtyIdx].i_startPage = INVALID_ID;
+            chunk_alloc_local[dirtyIdx].i_order = 0u;
+            chunk_alloc_local[dirtyIdx].needI = needB;
+        }
         uint retry_list_id = atomicAdd(retry_list_counter, 1u);
-        retry_list[retry_list_id] = dirtyIdx;
+        if (retry_list_id < retry_list.length()) {
+            retry_list[retry_list_id] = dirtyIdx;
+        }
         return;
     }
 

@@ -40,6 +40,7 @@ const uint VOXEL_TYPE_MASK = (1u << VOXEL_TYPE_BITS) - 1u;
 #define VOXEL_INFLATED_BIT 4u // Определяет, пересикает ли воксель раздутые видимые воксели
 #define VOXEL_CURVATURE_LIMIT_EXCEEDED_BIT 8u // Определяет, превышает ли воксель лимит кривизны
 #define VOXEL_RECENTLY_INSERTED_BIT 16u // Определяет, был ли воксель вставлен в текущем батче записи
+#define VOXEL_TERRAIN_CONTINUES_ABOVE_BIT 32u
 
 uint read_voxel_type(uint type_flags) {
     return type_flags & VOXEL_TYPE_MASK;

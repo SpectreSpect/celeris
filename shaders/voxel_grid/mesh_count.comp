@@ -21,6 +21,7 @@ layout(push_constant) uniform MeshCountPushConstants {
     uint u_pack_bits;
     int  u_pack_offset;
     uint display_inflated_voxels;
+    uint terrain_surface;
 };
 
 // ----- include -----
@@ -30,7 +31,7 @@ layout(push_constant) uniform MeshCountPushConstants {
 
 void count_face_if_needed(uint chunkId, uint dirtyIdx, ivec3 chunkCoord, ivec3 p, ivec3 d, uint current_flags)
 {
-    uint neighbor_flags = neighbor_voxel_flags(chunkId, chunkCoord, p, d);
+    uint neighbor_flags = neighbor_voxel_flags(chunkId, chunkCoord, p, d, current_flags);
     if (mesh_face_kind(current_flags, neighbor_flags) != MESH_FACE_NONE) {
         atomicAdd(dirty_quad_count[dirtyIdx], 1u);
     }

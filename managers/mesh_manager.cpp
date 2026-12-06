@@ -3,6 +3,7 @@
 #include "../vulkan_self/vulkan_engine.h"
 #include "../vulkan_self/vulkan_resource_loader.h"
 #include "../renderer/static_mesh_data.h"
+#include "../renderer/skybox.h"
 
 MeshManager::MeshManager(VulkanEngine& engine, VulkanResourceLoader& resource_loader)
     :   sphere(engine, resource_loader, StaticMeshData::sphere_vertices.data(), Utils::size_bytes(StaticMeshData::sphere_vertices), 
@@ -14,8 +15,7 @@ MeshManager::MeshManager(VulkanEngine& engine, VulkanResourceLoader& resource_lo
         point_cloud_quad(engine, resource_loader, StaticMeshData::point_cloud_quad_corners.data(), Utils::size_bytes(StaticMeshData::point_cloud_quad_corners), 
                                        StaticMeshData::point_cloud_quad_indices.data(), Utils::size_bytes(StaticMeshData::point_cloud_quad_indices)),
         line_quad(engine, resource_loader, StaticMeshData::line_quad_vertices.data(), Utils::size_bytes(StaticMeshData::line_quad_vertices), StaticMeshData::line_quad_indices.data(), Utils::size_bytes(StaticMeshData::line_quad_indices)),
-        skybox_cube(engine, resource_loader, StaticMeshData::skybox_cube_vertices.data(), Utils::size_bytes(StaticMeshData::skybox_cube_vertices), 
-                                             StaticMeshData::skybox_cube_indices.data(), Utils::size_bytes(StaticMeshData::skybox_cube_indices)),
+        skybox_cube(Skybox::create_cube(engine, resource_loader)),
         quad(engine, resource_loader, StaticMeshData::quad_vertices.data(), Utils::size_bytes(StaticMeshData::quad_vertices), 
                                              StaticMeshData::quad_indices.data(), Utils::size_bytes(StaticMeshData::quad_indices)),
         two_sphere_indirect_test(engine, resource_loader, StaticMeshData::two_sphere_indirect_test_vertices.data(), Utils::size_bytes(StaticMeshData::two_sphere_indirect_test_vertices), 

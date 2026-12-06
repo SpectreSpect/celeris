@@ -34,6 +34,7 @@ layout(push_constant) uniform BuildIndirectCmdsPushConstants {
 
 // ----- include -----
 #include "../common/utils.inc"
+#include "chunk_render_distance.inc"
 // -------------------
 
 // Быстрый тест сферы против плоскостей (false positives допустимы)
@@ -62,12 +63,10 @@ void main() {
 
     vec3 chunkSize = vec3(u_chunk_dim) * vec3(u_voxel_size);
 
-    vec3 minP = vec3(chunkCoord * ivec3(u_chunk_dim)) * vec3(u_voxel_size);
-    vec3 center = minP + 0.5 * chunkSize;
-
-    vec3 diff = center - vec3(cam_pos);
-    float distance_to_chunk_2 = dot(diff, diff);
-    if (distance_to_chunk_2 > render_distance * render_distance) return;
+    vec3 center = chunk_center_metres(chunkCoord, chunkSize);
+    if (!within_render_distance(center, cam_pos.xyz, render_distance)) {
+        return;
+    }
 
     float radius = length(chunkSize) * 0.5;
 

@@ -27,6 +27,7 @@ struct QueueRequest {
     uint32_t present_count = 1;
     uint32_t compute_count = 0;
     uint32_t transfer_count = 0;
+    bool graphics_requires_compute = false;
 };
 
 struct QueueLocation {

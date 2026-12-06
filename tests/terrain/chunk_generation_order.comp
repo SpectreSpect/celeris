@@ -1,0 +1,20 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+#include "voxel_grid/chunk_pool/generation_batch.inc"
+
+layout(local_size_x = 64) in;
+
+layout(push_constant) uniform Parameters {
+    uint chunk_volume;
+    uint digit;
+};
+
+void main() {
+    uint chunk_start = generation_chunk_id() * chunk_volume;
+    for (uint i = gl_LocalInvocationIndex; i < chunk_volume; i += gl_WorkGroupSize.x) {
+        uint color = voxels[chunk_start + i].color;
+        uint red = (color >> 24) * 5u + digit;
+        voxels[chunk_start + i].color = (color & 0x00FFFFFFu) | (red << 24);
+    }
+}

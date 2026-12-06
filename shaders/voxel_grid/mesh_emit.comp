@@ -32,6 +32,7 @@ layout(push_constant) uniform MeshEmitPushConstants {
     uint display_inflated_voxels;
     uint inflated_voxel_color;
     uint inflated_curvature_limit_exceeded_voxel_color;
+    uint terrain_surface;
 };
 
 // ===== uniforms =====
@@ -215,7 +216,7 @@ void emit_face_if_needed(
     uint current_flags,
     uint ordinary_color)
 {
-    uint neighbor_flags = neighbor_voxel_flags(chunkId, chunkCoord, p, d);
+    uint neighbor_flags = neighbor_voxel_flags(chunkId, chunkCoord, p, d, current_flags);
     uint face_kind = mesh_face_kind(current_flags, neighbor_flags);
     if (face_kind == MESH_FACE_NONE) return;
 
@@ -254,6 +255,7 @@ void main() {
     if (voxelId >= u_voxels_per_chunk) return;
 
     uint chunkId = dirty_list[dirtyIdx];
+    if (chunk_alloc[chunkId].is_valid == 0u) return;
     if (chunk_alloc[chunkId].v_startPage == INVALID_ID || chunk_alloc[chunkId].i_startPage == INVALID_ID) return;
 
     uvec2 key2 = uvec2(meta[chunkId].key_lo, meta[chunkId].key_hi);

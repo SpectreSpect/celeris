@@ -43,7 +43,7 @@ bool is_vb_phase = u_is_vb_phase == 1u;
 
 void main() {
     uint retry_id = gl_GlobalInvocationID.x;
-    if (retry_id >= readable_retry_list_counter) return;
+    if (retry_id >= min(readable_retry_list_counter, uint(readable_retry_list.length()))) return;
     
     uint dirty_idx = readable_retry_list[retry_id];
     uint chunk_id = dirty_list[dirty_idx];
@@ -92,7 +92,9 @@ void main() {
     uint bStart = bb_alloc_pages(bOrder);
     if (bStart == INVALID_ID) {
         uint idx = atomicAdd(writable_retry_list_counter, 1u);
-        writable_retry_list[idx] = dirty_idx;
+        if (idx < writable_retry_list.length()) {
+            writable_retry_list[idx] = dirty_idx;
+        }
         return;
     }
 

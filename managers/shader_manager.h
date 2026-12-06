@@ -63,7 +63,11 @@ public:
     VulkanShaderModule insert_elements_to_voxel_write_list_cs;
     VulkanShaderModule add_voxel_write_list_counters_together_cs;
     VulkanShaderModule mark_write_chunks_to_generate_cs;
-    VulkanShaderModule stream_generate_terrain_cs;
+    VulkanShaderModule select_surface_chunks_cs;
+    VulkanShaderModule request_chunk_generation_cs;
+    VulkanShaderModule initialize_chunks_cs;
+    VulkanShaderModule generate_perlin_chunks_cs;
+    VulkanShaderModule finalize_generation_cs;
     VulkanShaderModule write_voxels_to_grid_cs;
     VulkanShaderModule evict_buckets_build_cs;
     VulkanShaderModule evict_low_priority_dispatch_adapter_cs;

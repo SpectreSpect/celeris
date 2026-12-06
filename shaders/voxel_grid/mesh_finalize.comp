@@ -27,7 +27,12 @@ void main() {
     if (chunk_alloc[chunkId].is_valid == 0u) {
         if ((enqueued[chunkId] & ENQUEUED_FAILED_DIRTY_MESH_FLAG_BIT) == 0u) {
             uint idx = atomicAdd(failed_dirty_count, 1u);
-            failed_dirty_list[idx] = chunkId;
+            uint capacity = uint(failed_dirty_list.length());
+            if (idx < capacity) {
+                failed_dirty_list[idx] = chunkId;
+            } else {
+                atomicMin(failed_dirty_count, capacity);
+            }
             atomicOr(enqueued[chunkId], ENQUEUED_FAILED_DIRTY_MESH_FLAG_BIT);
         }
         atomicAnd(enqueued[chunkId], ~DIRTY_MESH_FLAG_BIT);

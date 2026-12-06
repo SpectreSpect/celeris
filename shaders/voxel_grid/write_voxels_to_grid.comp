@@ -3,41 +3,36 @@
 
 layout(local_size_x = 256) in;
 
-// ----- include -----
 #include "../common/buffer_structures.inc"
-// -------------------
+#include "../common/utils.inc"
 
-layout(std430, set = 0, binding=0) coherent buffer ChunkHashTable { HashTableCounters chunk_hash_table_counters; ChunkHashTableSlot chunk_hash_table_slots[]; };
-layout(std430, set = 0, binding=1) buffer FreeList { uint free_count; uint free_list[]; };
-layout(std430, set = 0, binding=2) buffer ChunkMetaBuf { ChunkMeta meta[]; };
-layout(std430, set = 0, binding=3) buffer EnqueuedBuf { uint enqueued[]; };
-layout(std430, set = 0, binding=4) buffer DirtyListBuf { uint dirty_count; uint dirty_list[]; };
-
-layout(std430, set = 0, binding=5) readonly buffer VoxelsWriteData { uint count_voxel_writes; uint pad_[3u]; VoxelWrite voxel_writes[]; };
-layout(std430, set = 0, binding=6) buffer ChunkVoxels { VoxelData voxels[]; };
-layout(std430, set = 0, binding=7) buffer ToInflateListBuf { uint to_inflate_count; uint to_inflate_list[]; };
+layout(std430, binding = 0) coherent buffer ChunkHashTable {
+    HashTableCounters chunk_hash_table_counters;
+    ChunkHashTableSlot chunk_hash_table_slots[];
+};
+layout(std430, binding = 1) buffer Metadata { ChunkMeta meta[]; };
+layout(std430, binding = 2) buffer Enqueued { uint enqueued[]; };
+layout(std430, binding = 3) buffer DirtyMeshes { uint dirty_count; uint dirty_list[]; };
+layout(std430, binding = 4) readonly buffer WriteList {
+    uint count_voxel_writes;
+    uint padding[3];
+    VoxelWrite voxel_writes[];
+};
+layout(std430, binding = 5) buffer ChunkVoxels { VoxelData voxels[]; };
 
 layout(push_constant) uniform WriteVoxelsToGridPushConstants {
     ivec4 u_chunk_dim;
     uint u_chunk_hash_table_size;
-
     uint u_voxels_per_chunk;
-
     uint u_pack_offset;
     uint u_pack_bits;
     uint u_mark_recently_inserted;
+    ivec4 visible_inflation_negative;
+    ivec4 visible_inflation_positive;
 };
 
-// ----- include -----
-#include "../common/utils.inc"
-
-#include "chunk_hash_table/common.inc"
-#include "chunk_hash_table/get_or_create.inc"
-#include "chunk_hash_table/lookup_remove.inc"
-
-#include "chunk_pool/mark_dirty.inc"
+#include "chunk_pool/mark_mesh_neighbours.inc"
 #include "chunk_pool/voxel_index.inc"
-// -------------------
 
 bool has_curvature_limit_exceeded(uint type_flags) {
     return (read_voxel_flags(type_flags) & VOXEL_CURVATURE_LIMIT_EXCEEDED_BIT) != 0u;
@@ -103,44 +98,63 @@ bool atomic_store_voxel_if_easy_overwrite(uint global_voxel_id, VoxelData voxel_
     }
 }
 
-void main() {
-    uint voxel_write_id = gl_GlobalInvocationID.x;
-    if (voxel_write_id >= count_voxel_writes) return;
-
-    VoxelWrite voxel_write = voxel_writes[voxel_write_id];
-    ivec3 chunk_pos = floor_div(voxel_write.world_voxel.xyz, u_chunk_dim.xyz);
-    ivec3 local_voxel_pos = voxel_write.world_voxel.xyz - chunk_pos * u_chunk_dim.xyz;
-    
-    uvec2 key = pack_key_uvec2(chunk_pos, u_pack_offset, u_pack_bits);
-
-    uint slot_id;
-    bool created;
-    if (!chunk_hash_table_get_or_create_slot(key, slot_id, created)) return;
-
-    uint chunk_id = chunk_hash_table_slots[slot_id].value;
-    
-    uint voxel_id = voxel_index(local_voxel_pos);
-    uint global_voxel_id = chunk_id * u_voxels_per_chunk + voxel_id;
-    VoxelData voxel_data = voxel_write.voxel_data;
+bool apply_write(uint index, VoxelWrite write) {
+    VoxelData data = write.voxel_data;
     if (u_mark_recently_inserted != 0u) {
-        voxel_data.type_flags |= VOXEL_RECENTLY_INSERTED_BIT << VOXEL_TYPE_BITS;
+        data.type_flags |= VOXEL_RECENTLY_INSERTED_BIT << VOXEL_TYPE_BITS;
     }
+    if ((write.set_flags & OVERWRITE_BIT) == 0u) {
+        return atomic_store_voxel_if_easy_overwrite(index, data);
+    }
+    if ((write.set_flags & CURVATURE_PRIORITY_OVERWRITE_BIT) != 0u) {
+        return atomic_store_voxel_with_curvature_priority(index, data);
+    }
+    atomic_store_voxel(index, data);
+    return true;
+}
 
-    bool wrote_voxel = false;
+void mark_meshes_sampling_write(uint id, ivec3 position, ivec3 local) {
+    // Inflation can reach the source chunk and its immediate neighbours. Mesh faces and
+    // corner shading also sample one voxel beyond each affected voxel.
+    ivec3 size = u_chunk_dim.xyz;
+    ivec3 first_voxel = max(local - visible_inflation_negative.xyz, -size);
+    ivec3 last_voxel = min(local + visible_inflation_positive.xyz, 2 * size - 1);
+    ivec3 first_chunk = floor_div(first_voxel - 1, size);
+    ivec3 last_chunk = floor_div(last_voxel + 1, size);
 
-    if ((voxel_write.set_flags & OVERWRITE_BIT) > 0u) {
-        if ((voxel_write.set_flags & CURVATURE_PRIORITY_OVERWRITE_BIT) > 0u) {
-            wrote_voxel = atomic_store_voxel_with_curvature_priority(global_voxel_id, voxel_data);
-        } else {
-            atomic_store_voxel(global_voxel_id, voxel_data);
-            wrote_voxel = true;
+    mark_dirty_mesh(id);
+    for (int z = first_chunk.z; z <= last_chunk.z; ++z) {
+        for (int y = first_chunk.y; y <= last_chunk.y; ++y) {
+            for (int x = first_chunk.x; x <= last_chunk.x; ++x) {
+                ivec3 offset = ivec3(x, y, z);
+                if (offset != ivec3(0)) {
+                    mark_resident_mesh(position + offset, true);
+                }
+            }
         }
     }
-    else {
-        wrote_voxel = atomic_store_voxel_if_easy_overwrite(global_voxel_id, voxel_data);
+}
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= count_voxel_writes) {
+        return;
     }
 
-    if (wrote_voxel) {
-        mark_dirty_mesh_around(chunk_id, chunk_pos);
+    VoxelWrite write = voxel_writes[i];
+    ivec3 position = floor_div(write.world_voxel.xyz, u_chunk_dim.xyz);
+    uint id = find_resident_chunk(position, true);
+    if (id == INVALID_ID) {
+        return;
+    }
+
+    ivec3 local = write.world_voxel.xyz - position * u_chunk_dim.xyz;
+    uint index = id * u_voxels_per_chunk + voxel_index(local);
+    bool wrote = apply_write(index, write);
+    // Inflation visits each requested source even when an overwrite rule kept the old voxel.
+    bool visible_inflation = visible_inflation_negative != ivec4(0) ||
+        visible_inflation_positive != ivec4(0);
+    if (wrote || visible_inflation) {
+        mark_meshes_sampling_write(id, position, local);
     }
 }

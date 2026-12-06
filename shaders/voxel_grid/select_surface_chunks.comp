@@ -1,0 +1,166 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+layout(local_size_x = 256) in;
+
+#include "../common/buffer_structures.inc"
+#include "../common/utils.inc"
+#include "chunk_render_distance.inc"
+
+layout(std430, binding = 0) buffer HashTable {
+    HashTableCounters chunk_hash_table_counters;
+    ChunkHashTableSlot chunk_hash_table_slots[];
+};
+layout(std430, binding = 1) buffer FreeList { uint free_count; uint free_list[]; };
+layout(std430, binding = 2) buffer Metadata { ChunkMeta meta[]; };
+layout(std430, binding = 3) buffer Enqueued { uint enqueued[]; };
+layout(std430, binding = 4) buffer DirtyMeshes { uint dirty_count; uint dirty_list[]; };
+layout(std430, binding = 5) buffer Evicted { uint release_count; uint release_meshes[]; };
+layout(std430, binding = 6) buffer LoadList { uint load_list_counter; uint load_list[]; };
+
+layout(push_constant) uniform Parameters {
+    ivec3 first;
+    uint phase;
+    ivec3 last;
+    uint capacity;
+    vec3 camera;
+    float radius;
+    vec3 previous_camera;
+    float previous_radius;
+    vec3 chunk_size;
+    uint refresh_all;
+    uint u_chunk_hash_table_size;
+    uint pack_bits;
+};
+
+#include "chunk_hash_table/common.inc"
+#include "chunk_hash_table/config_functions/init_chunk_meta.inc"
+#include "chunk_pool/enqueue_generation.inc"
+#include "chunk_pool/mesh_dirty_queue.inc"
+
+const uint CLEAR_TABLE = 0u;
+const uint RETIRE = 1u;
+const uint ALLOCATE = 2u;
+const uint PUBLISH = 3u;
+const uint ENQUEUE = 4u;
+
+bool inside(ivec3 position) {
+    return within_render_distance(chunk_center_metres(position, chunk_size), camera, radius);
+}
+
+bool previously_inside(ivec3 position) {
+    vec3 centre = chunk_center_metres(position, chunk_size);
+    return within_render_distance(centre, previous_camera, previous_radius);
+}
+
+bool neighbours_changed(ivec3 position) {
+    // Meshing reads faces and ambient occlusion across all 26 neighbour chunks.
+    for (int z = -1; z <= 1; ++z) {
+        for (int y = -1; y <= 1; ++y) {
+            for (int x = -1; x <= 1; ++x) {
+                ivec3 neighbour = position + ivec3(x, y, z);
+                if (inside(neighbour) != previously_inside(neighbour)) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+uint pack_offset() {
+    return 1u << (pack_bits - 1u);
+}
+
+void clear_table(uint i) {
+    if (i < u_chunk_hash_table_size) {
+        chunk_hash_table_slots[i].state = SLOT_EMPTY;
+    }
+    if (i == 0u) {
+        reset_all_counters_as_empty();
+        release_count = 0u;
+    }
+}
+
+void retire_chunk_or_mesh(uint id) {
+    if (id >= capacity || meta[id].used == 0u) {
+        return;
+    }
+    uvec2 key = uvec2(meta[id].key_lo, meta[id].key_hi);
+    ivec3 p = unpack_key_to_coord(key, pack_offset(), pack_bits);
+    if (inside(p) && previously_inside(p)) {
+        if (refresh_all == 0u && !neighbours_changed(p)) {
+            return;
+        }
+        if (refresh_all != 0u) {
+            meta[id].dirty_flags |= NEED_GENERATION_FLAG_BIT;
+        } else {
+            meta[id].dirty_flags |= DIRTY_MESH_FLAG_BIT;
+        }
+    } else {
+        meta[id].used = 0u;
+        enqueued[id] = 0u;
+        free_list[atomicAdd(free_count, 1u)] = id;
+    }
+
+    // A full refresh resets the whole mesh pool. Otherwise release only affected meshes.
+    if (refresh_all == 0u) {
+        release_meshes[atomicAdd(release_count, 1u)] = id;
+    }
+}
+
+void allocate_missing(uint i) {
+    ivec3 size = last - first + 1;
+    if (i >= uint(size.x * size.y * size.z)) {
+        return;
+    }
+    ivec3 p = first + ivec3(int(i) % size.x, int(i) / size.x % size.y, int(i) / (size.x * size.y));
+    if (!inside(p) || previously_inside(p)) {
+        return;
+    }
+
+    // The host counted the sphere against pool capacity. Each invocation owns one position.
+    uint id = free_list[atomicAdd(free_count, 0xFFFFFFFFu) - 1u];
+    initialize_chunk_metadata(pack_key_uvec2(p, pack_offset(), pack_bits), id);
+    enqueued[id] = 0u;
+}
+
+void publish_slot(uint id) {
+    if (id >= capacity || meta[id].used == 0u) {
+        return;
+    }
+    uvec2 key = uvec2(meta[id].key_lo, meta[id].key_hi);
+    uint slot = hash_uvec2(key) % u_chunk_hash_table_size;
+    // The table was cleared and all keys are unique. Lookups start after a dispatch barrier.
+    for (;;) {
+        uint old_state = atomicCompSwap(chunk_hash_table_slots[slot].state, SLOT_EMPTY, SLOT_OCCUPIED);
+        if (old_state == SLOT_EMPTY) {
+            chunk_hash_table_slots[slot].key = key;
+            chunk_hash_table_slots[slot].value = id;
+            chunk_hash_table_add_empty_counter(slot, 0xFFFFFFFFu);
+            chunk_hash_table_add_occupied_counter(slot, 1u);
+            return;
+        }
+        slot = (slot + 1u) % u_chunk_hash_table_size;
+    }
+}
+
+void enqueue_chunk(uint id) {
+    if (id >= capacity || meta[id].used == 0u) {
+        return;
+    }
+    if (!enqueue_generation_if_needed(id) && (meta[id].dirty_flags & DIRTY_MESH_FLAG_BIT) != 0u) {
+        mark_dirty_mesh(id);
+    }
+}
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    switch (phase) {
+    case CLEAR_TABLE: clear_table(i); break;
+    case RETIRE: retire_chunk_or_mesh(i); break;
+    case ALLOCATE: allocate_missing(i); break;
+    case PUBLISH: publish_slot(i); break;
+    case ENQUEUE: enqueue_chunk(i); break;
+    }
+}
