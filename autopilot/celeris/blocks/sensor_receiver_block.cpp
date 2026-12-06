@@ -65,6 +65,14 @@ OdometryEstimator& SensorReceiverBlock::odometry_estimator() {
     return m_odometry_estimator;
 }
 
+uint32_t SensorReceiverBlock::processed_imu_count() const noexcept {
+    return m_processed_imu_count;
+}
+
+uint32_t SensorReceiverBlock::processed_scan_count() const noexcept {
+    return m_received_scan_count;
+}
+
 bool SensorReceiverBlock::has_lidar_transform() {
     return m_network_scan.get();
 }
@@ -94,13 +102,9 @@ void SensorReceiverBlock::try_receive_and_process_imu() {
     LOG_METHOD();
 
     ImuMeasurement imu_message{};
-    if (m_imu_receiver.try_pop_back_imu_message(imu_message)) {
+    while (m_imu_receiver.try_pop_front(imu_message)) {
         m_odometry_estimator.submit_imu(imu_message);
-
-        // Odometry latest_odometry = m_odometry_estimator.get_latest_odometry();
-
-        // m_lidar_transform.position = latest_odometry.position;
-        // m_lidar_transform.rotation = latest_odometry.orientation;
+        ++m_processed_imu_count;
     }
 }
 
@@ -139,8 +143,7 @@ void SensorReceiverBlock::try_receive_and_process_lidar_scan(PointMapBlock& poin
     point_map_block.fit(m_network_scan);
 
     Odometry last_lidar_odometry{};
-    if (m_odometry_estimator.get_last_lidar_odometry(last_lidar_odometry))
-        last_lidar_odometry.timestamp_ns = m_network_scan->timestamp();
+    m_odometry_estimator.get_last_lidar_odometry(last_lidar_odometry);
 
     m_odometry_estimator.submit_lidar_imu_fusion(
         *m_network_scan, 

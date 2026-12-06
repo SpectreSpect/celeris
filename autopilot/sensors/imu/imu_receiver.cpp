@@ -1,8 +1,7 @@
 #include "imu_receiver.h"
 
 ImuReceiver::ImuReceiver(uint16_t port, size_t max_queued_imu_messages)
-    : ReceiverServer<ImuMeasurement>(
-        port, max_queued_imu_messages, QueueOverflowPolicy::DropNewest) {}
+    : ReceiverServer<ImuMeasurement>(port, max_queued_imu_messages) {}
 
 ImuReceiver::~ImuReceiver() {
     stop();

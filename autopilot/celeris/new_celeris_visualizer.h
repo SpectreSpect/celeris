@@ -30,6 +30,9 @@ public:
 
     void update();
 
+    [[nodiscard]]
+    const glm::vec3& vehicle_position() const noexcept;
+
     void gazelle_next_visible(bool visible);
     void voxel_grid_visible(bool visible);
 

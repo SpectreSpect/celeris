@@ -53,8 +53,6 @@
 #include "voxel_grid_vulkan/voxel_grid.h"
 #include "renderer/static_mesh_data.h"
 #include "renderer/indirect_render_object.h"
-#include "voxel_grid_vulkan/voxelizator.h"
-#include "renderer/point_cloud/point_cloud_mesher.h"
 #include "renderer/point_cloud/point_cloud_preprocessor.h"
 #include "math_utils.h"
 #include "renderer/point_cloud/point_instance.h"
@@ -67,14 +65,9 @@
 #include "a_star/footprint/footprint.h"
 #include "a_star/footprint/footprint_visualizer.h"
 #include "autopilot/spherical_pose_marker.h"
-#include "autopilot/celeris.h"
-#include "autopilot/celeris_visualizer.h"
-#include "autopilot/gamepad_controller.h"
 #include "autopilot/vehicle_geometry.h"
 #include "voxel_grid_vulkan/voxel_grid_gpu_debugger.h"
 #include "camera/controllers/third_person_camera_controller.h"
-#include "autopilot/vehicle_command_sender.h"
-#include "autopilot/celeris_user_controller.h"
 #include "vulkan_self/vulkan_submit_context.h"
 #include "vulkan_self/keyboard_input_receiver.h"
 #include "autopilot/arrow.h"
@@ -156,12 +149,6 @@ int main() {
 
     VulkanSubmitContext compute_submit_context(engine.device(), engine.compute_queue(0));
 
-    PointCloudPreprocessor point_cloud_preprocessor(
-        engine.device(),
-        engine.compute_queue(),
-        compute_pass_manager
-    );
-
     // glm::vec3 voxel_size(0.2f);
     glm::vec3 voxel_size(1.0f);
     uint32_t vertical_inflation_size =
@@ -211,60 +198,9 @@ int main() {
         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
     );
 
-    Voxelizator::VoxelizatorDesc voxelizator_desc {
-        .chunk_size = chunk_size,
-        .voxel_size = voxel_size,
-        .counter_hash_table_size = 150'000,
-        .count_hash_table_failure_slots = 150'000,
-        .count_voxel_writes = 0, // Будут использоваться те, что внутри voxel_grid
-        .count_hash_table_attempts = 5
-    };
-
-    Voxelizator voxelizator(
-        engine.physical_device(),
-        engine.device(),
-        engine.compute_queue(),
-        compute_pass_manager,
-        voxelizator_desc
-    );
-
-    uint32_t count_points_in_lidar_ring = 3600;
-    uint32_t count_rings_in_lidar = 16;
-    uint32_t count_triangles_in_polygon_ribbon = count_points_in_lidar_ring * 2 - 2;
-    uint32_t count_polygon_ribbons = count_rings_in_lidar - 1;
-    uint32_t total_count_triangles_in_scan = count_polygon_ribbons * count_triangles_in_polygon_ribbon;
-
-    VulkanBuffer scan_vertex_buffer(
-        engine.physical_device(),
-        engine.device(),
-        sizeof(PBRVertex) * total_count_triangles_in_scan * 3,
-        VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
-    );
-
-    VulkanBuffer scan_index_buffer(
-        engine.physical_device(),
-        engine.device(),
-        sizeof(uint32_t) * total_count_triangles_in_scan * 3,
-        VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
-    );
-
-    PointCloudMesher mesher(
-        engine.physical_device(),
-        engine.device(),
-        engine.compute_queue(),
-        compute_pass_manager,
-        3600
-    );
-
-    uint32_t max_write_count = 100000;
-    VulkanBuffer voxel_write_list = VulkanBuffer::create_host_visible_storage_buffer(engine, sizeof(uint32_t) * 4 + sizeof(VoxelWriteGPU) * max_write_count);
-
     Renderer renderer(engine, frame_resources);
 
     const float skybox_exposure = 1.8f;
-    GazelleNext gazelle(mesh_manager, material_instance_manager, vehicle_geometry, skybox_exposure);
 
     Skybox skybox(
         mesh_manager.skybox_cube,
@@ -310,12 +246,6 @@ int main() {
         engine.compute_queue(1)
     );
 
-    // PointCloud loaded_point_cloud(manager_bundle, "/home/spectre/TEMP_lidar_output_mesh/test_lidar_scan.bin");
-    // LidarScan loaded_lidar_scan(manager_bundle, "/home/spectre/TEMP_lidar_output_mesh/test_lidar_scan.lsb");
-
-    // LidarMessage loaded_lidar_msg("/home/spectre/TEMP_lidar_output_mesh/test_lidar_msg.lmb");
-    // LidarScan loaded_lidar_scan(manager_bundle, point_cloud_preprocessor, loaded_lidar_msg);
-
     NewCeleris new_celeris(
         engine, 
         manager_bundle, 
@@ -346,64 +276,6 @@ int main() {
         }
     );
 
-    Celeris celeris(
-        engine,
-        engine.compute_queue(),
-        compute_submit_context,
-        manager_bundle,
-        material_instance_manager,
-        voxel_grid,
-        voxelizator,
-        scan_vertex_buffer,
-        scan_index_buffer,
-        mesher,
-        gazelle,
-        Celeris::CelerisDesc{
-            .vehicle_geometry = vehicle_geometry,
-            .footprint_sample_count = 5,
-            .footprint_horizontal_inflation_size = horizontal_inflation_size,
-            .footprint_vertical_inflation_size = vertical_inflation_size,
-            .gamepad_commands_enabled = false
-        }
-    );
-    celeris.odometry_estimator().set_gravity(glm::vec3(-0.203579f, 10.0965f, -0.240282f)); // ros bag 2
-    // celeris.odometry_estimator().set_gravity(glm::vec3(-0.123099f, 9.78485f, -0.69118f)); // simulator
-    // celeris.odometry_estimator().start_gravity_calibration(100);
-    // celeris.start_lidar_recording("/home/spectre/TEMP_lidar_output_mesh/ros_bag_recording_TEMP_DELETE_THIS/");
-
-    // DeskewingDebugger deskewing_debugger(
-    //     manager_bundle, 
-    //     "/home/spectre/TEMP_lidar_output_mesh/ros_bag_recording_TEMP_DELETE_THIS/",
-    //     3277
-    // );
-
-    // celeris.set_vehicle_command(VehicleCommand{
-    //     .acceleration = 0.5f,
-    //     .steering_angle_velocity = 0.5f
-    // });
-
-    const NonholonomicPos start_lidar_scan_position{.pos = glm::vec3(0.0f, 0.0f, 0.0f)};
-    // celeris.set_start(start_lidar_scan_position);
-    celeris.set_goal(NonholonomicPos{.pos = glm::vec3(5, 1, 5)});
-    // has_end_pos = true;
-    // celeris.set_start_lidar_scan_position(start_lidar_scan_position);
-    // celeris.load_map(saved_maps_directory / "test4.vpm");
-    // celeris.load_waypoint_path(saved_waypoint_paths_directory / "robocross_sim_3.wpp");
-    // celeris.start(std::move(planner_submit_context));
-    // celeris.set_vehicle_command(VehicleCommand{
-    //     .acceleration = 0.5f,
-    //     .steering_angle_velocity = 0.5f
-    // });
-
-    CelerisVisualizer celeris_visualizer(
-        mesh_manager,
-        material_instance_manager,
-        celeris,
-        vehicle_geometry,
-        20000,
-        skybox_exposure
-    );
-
     Arrow test_arrow(
         engine,
         mesh_manager,
@@ -416,9 +288,6 @@ int main() {
         2.5f,                           // wing length
         glm::radians(30.0f)             // wing angle to the main line
     );
-
-    std::unique_ptr<LidarScan> m_network_scan;
-    std::deque<std::unique_ptr<LidarScan>> m_retired_network_scans;
 
     MCPVisualizer mcp_visualizer(
         engine, 
@@ -445,15 +314,11 @@ int main() {
     Scene scene;
 
     scene.add(skybox);
-    scene.add(start_sphere);
-    scene.add(goal_sphere);
-    scene.add(action_sphere);
-    // scene.add(celeris_visualizer);
-    // // scene.add(test_gazelle_next);
-    // scene.add(voxel_grid.render_object());
-    
-    // scene.add(voxel_grid);
-    // scene.add(new_celeris_visualizer);
+    // scene.add(start_sphere);
+    // scene.add(goal_sphere);
+    // scene.add(action_sphere);
+    scene.add(voxel_grid);
+    scene.add(new_celeris_visualizer);
 
     // scene.add(quad_object);
     // scene.add(mcp_visualizer);
@@ -462,8 +327,6 @@ int main() {
     // scene.add(deskewing_debugger);
 
     skybox.update(scene);
-
-    GamepadController gamepad_controller;
 
     float last_frame_time = 0.0f;
     float start_time = (float)glfwGetTime();
@@ -478,8 +341,6 @@ int main() {
 
     KeyboardInputReceiver keyboard_input_receiver(window);
 
-    CelerisUserController celeris_user_controller(celeris, celeris_visualizer);
-
     ControlCommandSender control_command_sender("127.0.0.1", 5005);
     control_command_sender.start();
 
@@ -489,14 +350,6 @@ int main() {
     while (!engine.window().should_close()) {
         engine.window().poll_events();
         keyboard_input_receiver.update();
-        gamepad_controller.update(
-            celeris.car_speed(),
-            celeris.vehicle_speed(),
-            celeris.vehicle_steering_angle()
-        );
-        
-        celeris.set_gamepad_command(gamepad_controller.command());
-
         if (skybox_environment_update_pending) {
             engine.device().wait_idle();
             skybox.set_environment_map_id(pending_skybox_environment_map_id);
@@ -517,22 +370,29 @@ int main() {
         new_celeris.update(compute_submit_context);
         new_celeris_visualizer.update();
         
-        // celeris.update(compute_submit_context);
-        // celeris_user_controller.update(delta_time, camera, keyboard_input_receiver, fps_camera_controller);
-        // celeris_visualizer.update();
-        // deskewing_debugger.update(keyboard_input_receiver);
-        
-        third_person_camera_controller.set_target(celeris.vehicle_transform().position);
-        if (celeris_user_controller.camera_controller_mode() == CelerisUserController::CameraControllerMode::FPS)
-            fps_camera_controller.update(window, delta_time);
-        else
+        if (keyboard_input_receiver.on_key_pressed(GLFW_KEY_F) &&
+            camera_controller_mode != CameraControllerMode::FPS) {
+            const glm::vec3 front = glm::normalize(camera.front);
+            fps_camera_controller.yaw = glm::degrees(std::atan2(front.z, front.x));
+            fps_camera_controller.pitch = glm::degrees(std::asin(glm::clamp(front.y, -1.0f, 1.0f)));
+            fps_camera_controller.first_mouse = true;
+            camera_controller_mode = CameraControllerMode::FPS;
+        }
+        if (keyboard_input_receiver.on_key_pressed(GLFW_KEY_R)) {
+            camera_controller_mode = CameraControllerMode::ThirdPerson;
+        }
+
+        if (camera_controller_mode == CameraControllerMode::ThirdPerson) {
+            third_person_camera_controller.set_target(new_celeris_visualizer.vehicle_position());
             third_person_camera_controller.update(window, delta_time);
+        } else {
+            fps_camera_controller.update(window, delta_time);
+        }
 
         frame_resources.update_camera(engine.current_frame(), window, camera);
 
         lighting_system.update(engine.current_frame(), window, camera);
 
-        voxel_grid.render_object().visible = celeris_user_controller.show_voxel_grid();
         voxel_grid.update(window, camera);
 
         if (keyboard_input_receiver.on_key_pressed(GLFW_KEY_J)) {
@@ -598,7 +458,7 @@ int main() {
         //     5.0f
         // );
         
-        mcp_visualizer.update(camera.position);
+        // mcp_visualizer.update(camera.position);
         
         // Запись команд
         {auto command_buffer_scope = command_buffer.begin_scope();
@@ -611,7 +471,6 @@ int main() {
                 ui.begin_frame();
                 ui.update_mouse_mode(window);
 
-                // celeris_user_controller.display_interface(camera, gamepad_controller);
                 new_celeris_user_controller.display_interface(camera);
                 // mcp_visualizer.display_interface();
 

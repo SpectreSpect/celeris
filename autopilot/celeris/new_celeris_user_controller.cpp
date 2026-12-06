@@ -35,9 +35,23 @@ void NewCelerisUserController::update(const Camera& camera, KeyboardInputReceive
 }
 
 void NewCelerisUserController::display_celeris_general_panel(Camera& camera) {
-    ImGui::Begin("Celeris general");
+    ImGui::Begin("Celeris general", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
 
     ImGui::Text("FPS: %.1f", ImGui::GetIO().Framerate);
+
+    const auto& sensors = m_celeris->sensor_receiver_block();
+    const Odometry pose = m_celeris->odometry_estimator().get_latest_odometry();
+    ImGui::Text(
+        "LiDAR scans: %u   IMU samples: %u",
+        sensors.processed_scan_count(),
+        sensors.processed_imu_count()
+    );
+    ImGui::Text(
+        "Odometry (m): %.2f, %.2f, %.2f",
+        pose.position.x,
+        pose.position.y,
+        pose.position.z
+    );
 
     ImGui::TextUnformatted("Camera position:");
     ImGui::SameLine();

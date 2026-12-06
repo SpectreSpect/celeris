@@ -32,7 +32,7 @@ public:
         size_t lidar_queue_capacity = 3;
 
         uint16_t imu_port = 5003;
-        size_t imu_queue_capacity = 1;
+        size_t imu_queue_capacity = 256;
 
         uint16_t steering_port = 5006;
         size_t steering_queue_capacity = 3;
@@ -56,6 +56,13 @@ public:
     void update(PointMapBlock& point_map_block, VoxelGrid* voxel_grid);
 
     OdometryEstimator& odometry_estimator();
+
+    [[nodiscard]]
+    uint32_t processed_imu_count() const noexcept;
+
+    [[nodiscard]]
+    uint32_t processed_scan_count() const noexcept;
+
     bool has_lidar_transform();
     Transform* lidar_tranform();
 
@@ -64,16 +71,17 @@ private:
 
     Desc m_desc;
 
+    PointCloudPreprocessor m_point_cloud_preprocessor;
     LidarScanReceiver m_lidar_scan_receiver;
     ImuReceiver m_imu_receiver;
     SteeringAngleReceiver steering_angle_receiver;
-    PointCloudPreprocessor m_point_cloud_preprocessor;
     OdometryEstimator m_odometry_estimator;
     LidarScanDeskewer m_deskewer;
 
 
     std::unique_ptr<LidarScan> m_network_scan;
     std::deque<std::unique_ptr<LidarScan>> m_retired_network_scans;
+    uint32_t m_processed_imu_count = 0;
     uint32_t m_received_scan_count = 0;
 
     VulkanBuffer m_voxel_write_list;

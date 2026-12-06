@@ -106,6 +106,10 @@ void NewCelerisVisualizer::update() {
     }
 }
 
+const glm::vec3& NewCelerisVisualizer::vehicle_position() const noexcept {
+    return m_gazelle_next.transform.position;
+}
+
 void NewCelerisVisualizer::gazelle_next_visible(bool visible) {
     m_gazelle_next.visible = visible;
 }
@@ -139,13 +143,17 @@ void NewCelerisVisualizer::update_gazelle_next_transform() {
 
     logger().check(m_celeris, "Celeris was null");
 
-    Transform* lidar_transform = m_celeris->lidar_tranform();
-    if (lidar_transform) {
-        const glm::vec3& voxel_size = m_celeris->voxel_grid()->voxel_size();
-
-        m_gazelle_next.set_lidar_transform(*lidar_transform);
-        m_gazelle_next.transform.position.y += voxel_size.y * 0.5f;
+    auto& estimator = m_celeris->odometry_estimator();
+    if (estimator.history_size() == 0) {
+        return;
     }
+
+    const Odometry pose = estimator.get_latest_odometry();
+    Transform lidar_transform;
+    lidar_transform.position = pose.position;
+    lidar_transform.rotation = pose.orientation;
+    m_gazelle_next.set_lidar_transform(lidar_transform);
+    m_gazelle_next.transform.position.y += m_celeris->voxel_grid()->voxel_size().y * 0.5f;
 }
 
 void NewCelerisVisualizer::set_marker_pose(
