@@ -12,9 +12,9 @@
 #include <nav2_costmap_2d/cost_values.hpp>
 #include <nav2_smac_planner/a_star.hpp>
 
-#include "preset_grid.h"
+#include "planner_test_scene.h"
 
-namespace planner_benchmark {
+namespace planning {
     namespace {
         using Clock = std::chrono::steady_clock;
         using SmacSearch = nav2_smac_planner::AStarAlgorithm<nav2_smac_planner::NodeHybrid>;
@@ -23,7 +23,7 @@ namespace planner_benchmark {
         using glm::vec3;
         using std::fma;
 
-        #include "../../shaders/voxel_grid/chunk_render_distance.inc"
+        #include "../shaders/voxel_grid/chunk_render_distance.inc"
 
         constexpr double cell_size = planner_test_scene::voxel_size;
         constexpr unsigned int heading_bins = 72;
@@ -34,31 +34,23 @@ namespace planner_benchmark {
         constexpr float distance_lookup_cells = 41.0f;
         constexpr bool allow_unknown = false;
 
-        // An unknown chunk of padding keeps all explored cells away from the array edge.
-        constexpr int origin_offset = static_cast<int>(preset_grid_radius / cell_size) +
-            preset_grid_chunk_size.x;
-        constexpr unsigned int map_size = 2 * origin_offset;
-        constexpr double map_origin = -origin_offset * cell_size;
-        constexpr double map_upper_edge = map_origin + map_size * cell_size;
-
         struct GridPose {
             unsigned int x;
             unsigned int y;
             unsigned int heading_bin;
         };
 
-        bool has_loaded_floor(int voxel_x, int voxel_z) {
+        bool chunk_is_loaded(int voxel_x, int voxel_z, int chunk_y, const SmacGridView& view) {
             const auto chunk_x = static_cast<int>(std::floor(
-                static_cast<double>(voxel_x) / preset_grid_chunk_size.x
+                static_cast<double>(voxel_x) / view.chunk_size.x
             ));
             const auto chunk_z = static_cast<int>(std::floor(
-                static_cast<double>(voxel_z) / preset_grid_chunk_size.z
+                static_cast<double>(voxel_z) / view.chunk_size.z
             ));
             const auto chunk_extent =
-                glm::vec3(preset_grid_chunk_size) * planner_test_scene::voxel_size;
-            const auto floor_chunk_center =
-                chunk_center_metres({chunk_x, -1, chunk_z}, chunk_extent);
-            return within_render_distance(floor_chunk_center, preset_grid_view, preset_grid_radius);
+                glm::vec3(view.chunk_size) * planner_test_scene::voxel_size;
+            const auto center = chunk_center_metres({chunk_x, chunk_y, chunk_z}, chunk_extent);
+            return within_render_distance(center, view.camera, view.radius);
         }
 
         geometry_msgs::msg::Point corner(double x, double y) {
@@ -110,12 +102,13 @@ namespace planner_benchmark {
 
         std::optional<GridPose> grid_pose(
             const nav2_costmap_2d::Costmap2D& map,
-            const planner_test_scene::Pose& pose)
+            const Pose& pose)
         {
             GridPose result{};
             if (!std::isfinite(pose.position.x) || !std::isfinite(pose.position.y) ||
                 !std::isfinite(pose.heading) ||
-                pose.position.x >= map_upper_edge || pose.position.y >= map_upper_edge ||
+                pose.position.x >= map.getOriginX() + map.getSizeInCellsX() * cell_size ||
+                pose.position.y >= map.getOriginY() + map.getSizeInCellsY() * cell_size ||
                 !map.worldToMap(pose.position.x, pose.position.y, result.x, result.y) ||
                 map.getCost(result.x, result.y) == nav2_costmap_2d::NO_INFORMATION) {
                 return std::nullopt;
@@ -191,33 +184,37 @@ namespace planner_benchmark {
                 distance_lookup_cells,
                 heading_bins
             );
-            m_search.setCollisionChecker(&m_collision_checker);
         }
 
-        void load(const planner_test_scene::Scene& scene) {
+        void load(std::span<const terrain::Pillar> pillars, const SmacGridView& view) {
             m_loaded = false;
-            for (unsigned int y = 0; y < map_size; ++y) {
-                for (unsigned int x = 0; x < map_size; ++x) {
-                    const bool loaded = has_loaded_floor(
-                        static_cast<int>(x) - origin_offset,
-                        static_cast<int>(y) - origin_offset
-                    );
+            // Pad the sphere with an unknown chunk so searches stay away from array edges.
+            const glm::ivec2 padding = glm::ivec2(view.chunk_size.x, view.chunk_size.z) +
+                static_cast<int>(std::ceil(view.radius / cell_size));
+            const glm::ivec2 center{
+                std::floor(view.camera.x / cell_size), std::floor(view.camera.z / cell_size)
+            };
+            const glm::ivec2 lower = center - padding;
+            const glm::uvec2 size = glm::uvec2(padding * 2);
+            m_map.resizeMap(size.x, size.y, cell_size, lower.x * cell_size, lower.y * cell_size);
+
+            for (unsigned int y = 0; y < size.y; ++y) {
+                for (unsigned int x = 0; x < size.x; ++x) {
+                    const auto column = lower + glm::ivec2(x, y);
+                    const bool loaded = chunk_is_loaded(column.x, column.y, -1, view);
                     m_map.setCost(
                         x, y, loaded ? nav2_costmap_2d::FREE_SPACE : nav2_costmap_2d::NO_INFORMATION
                     );
                 }
             }
 
-            for (const auto& pillar : scene.pillars) {
-                place_pillar(pillar);
+            for (const auto& pillar : pillars) {
+                place_pillar(pillar, view, lower, size);
             }
             m_loaded = true;
         }
 
-        SmacResult plan(
-            const planner_test_scene::Pose& start,
-            const planner_test_scene::Pose& goal)
-        {
+        SmacResult plan(const Pose& start, const Pose& goal) {
             if (!m_loaded) {
                 throw std::logic_error("Load a scene before requesting a Smac route.");
             }
@@ -265,22 +262,29 @@ namespace planner_benchmark {
             return std::chrono::duration<double, std::milli>(Clock::now() - started).count();
         }
 
-        void place_pillar(const terrain::Pillar& pillar) {
+        void place_pillar(
+            const terrain::Pillar& pillar,
+            const SmacGridView& view,
+            glm::ivec2 lower,
+            glm::uvec2 size)
+        {
             if (pillar.height < 0) {
                 throw std::invalid_argument("A Smac pillar must have a nonnegative height.");
             }
             if (pillar.height == 0) {
                 return;
             }
-            if (pillar.x < -origin_offset || pillar.x >= origin_offset ||
-                pillar.z < -origin_offset || pillar.z >= origin_offset) {
+            const auto x = static_cast<long double>(pillar.x) - view.origin.x / cell_size - lower.x;
+            const auto y = static_cast<long double>(pillar.z) - view.origin.y / cell_size - lower.y;
+            if (x < 0 || y < 0 || x >= size.x || y >= size.y) {
                 return;
             }
 
-            const auto x = static_cast<unsigned int>(pillar.x + origin_offset);
-            const auto y = static_cast<unsigned int>(pillar.z + origin_offset);
-            if (m_map.getCost(x, y) != nav2_costmap_2d::NO_INFORMATION) {
-                m_map.setCost(x, y, nav2_costmap_2d::LETHAL_OBSTACLE);
+            const glm::uvec2 cell(x, y);
+            const auto column = lower + glm::ivec2(cell);
+            if (m_map.getCost(cell.x, cell.y) != nav2_costmap_2d::NO_INFORMATION &&
+                chunk_is_loaded(column.x, column.y, 0, view)) {
+                m_map.setCost(cell.x, cell.y, nav2_costmap_2d::LETHAL_OBSTACLE);
             }
         }
 
@@ -293,9 +297,7 @@ namespace planner_benchmark {
             );
         }
 
-        nav2_costmap_2d::Costmap2D m_map{
-            map_size, map_size, cell_size, map_origin, map_origin, nav2_costmap_2d::NO_INFORMATION
-        };
+        nav2_costmap_2d::Costmap2D m_map;
         nav2_smac_planner::GridCollisionChecker m_collision_checker;
         SmacSearch m_search;
         float m_tolerance_cells;
@@ -315,14 +317,11 @@ namespace planner_benchmark {
 
     SmacRunner::~SmacRunner() = default;
 
-    void SmacRunner::load(const planner_test_scene::Scene& scene) {
-        m_impl->load(scene);
+    void SmacRunner::load(std::span<const terrain::Pillar> pillars, const SmacGridView& view) {
+        m_impl->load(pillars, view);
     }
 
-    SmacResult SmacRunner::plan(
-        const planner_test_scene::Pose& start,
-        const planner_test_scene::Pose& goal)
-    {
+    SmacResult SmacRunner::plan(const Pose& start, const Pose& goal) {
         return m_impl->plan(start, goal);
     }
 }

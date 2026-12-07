@@ -1,5 +1,8 @@
 #include "terrain_path_demo.h"
 
+#include <chrono>
+#include <cmath>
+#include <exception>
 #include <limits>
 #include <utility>
 #include <vector>
@@ -18,6 +21,7 @@ namespace {
         desc.publish_search_progress = true;
         desc.footprint_horizontal_inflation = 0;
         desc.footprint_vertical_inflation = 0;
+        desc.footprint_collision = Footprint::CollisionMode::vehicle_bounds;
         auto& search = desc.nonholonomic_astar;
         search.wheel_base = vehicle.front_axle_from_rear - vehicle.rear_axle_from_rear;
         search.allow_flying_over_precipices = false;
@@ -40,6 +44,55 @@ namespace {
         }
         pillars.push_back(pillar);
         return true;
+    }
+
+#ifdef CELERIS_HAS_SMAC
+    planning::Pose planar_pose(const NonholonomicPos& pose) {
+        return {{pose.pos.x, pose.pos.z}, pose.theta};
+    }
+
+    planning::SmacResult run_smac(
+        VehicleGeometry vehicle,
+        std::vector<terrain::Pillar> pillars,
+        planning::SmacGridView grid_view,
+        planning::Pose start,
+        planning::Pose goal)
+    {
+        constexpr NonholonomicAStar::NonholonomicAStarParams search{};
+        const auto wheelbase = vehicle.front_axle_from_rear - vehicle.rear_axle_from_rear;
+        try {
+            planning::SmacRunner runner(
+                vehicle,
+                wheelbase / std::tan(search.max_steer),
+                search.max_goal_position_error,
+                search.iteration_limit
+            );
+            runner.load(pillars, grid_view);
+            return runner.plan(start, goal);
+        } catch (const std::exception& error) {
+            return {.error = error.what()};
+        }
+    }
+#endif
+
+    std::string smac_status(const planning::SmacResult& result) {
+        if (!result.error.empty()) {
+            return result.error;
+        }
+        switch (result.termination) {
+            case planning::SmacTermination::found:
+                return "Smac route ready. " + std::to_string(result.expanded_states) +
+                    " states expanded.";
+            case planning::SmacTermination::expansion_limit:
+                return "Smac reached the expansion limit.";
+            case planning::SmacTermination::no_path:
+                return "Smac did not find a route within its search budget.";
+            case planning::SmacTermination::invalid_endpoints:
+                return "Smac could not use the requested start or goal.";
+            case planning::SmacTermination::error:
+                return "Smac search failed.";
+        }
+        return "Smac search failed.";
     }
 }
 
@@ -72,7 +125,8 @@ TerrainPathDemo::TerrainPathDemo(
             m_collision_detector,
             vehicle,
             planner_desc(vehicle)
-        )
+        ),
+        m_vehicle(vehicle)
 {
     m_planner.start(std::move(submit));
 }
@@ -100,6 +154,7 @@ void TerrainPathDemo::select_test_scene(std::optional<planner_test_scene::Preset
         return;
     }
     m_test_scene.reset();
+    m_selected_planner = TerrainPlanner::voxnav;
     m_start.reset();
     m_goal.reset();
     m_overlay.set_start(std::nullopt, {});
@@ -150,7 +205,7 @@ TerrainPathDemo::Marker TerrainPathDemo::world_marker(const planner_test_scene::
 void TerrainPathDemo::update_surface(const terrain::Settings& settings, const Camera& camera) {
     const bool planning_surface_changed = !settings.same_height_field(m_surface) ||
         settings.max_drivable_slope != m_surface.max_drivable_slope;
-    if (m_has_result && planning_surface_changed) {
+    if ((m_voxnav_result || m_smac_result) && planning_surface_changed) {
         clear_result("Terrain or slope limit changed. Build the route again.");
     }
 
@@ -211,6 +266,27 @@ bool TerrainPathDemo::is_loaded(const NonholonomicPos& pose, const Camera& camer
         m_grid.params().render_distance;
 }
 
+TerrainPlanner TerrainPathDemo::planner() const noexcept {
+    return m_selected_planner;
+}
+
+bool TerrainPathDemo::smac_is_built() noexcept {
+#ifdef CELERIS_HAS_SMAC
+    return true;
+#else
+    return false;
+#endif
+}
+
+void TerrainPathDemo::set_planner(TerrainPlanner planner) {
+    if (busy() || planner == m_selected_planner ||
+        (planner == TerrainPlanner::smac && !(m_test_scene && smac_is_built()))) {
+        return;
+    }
+    m_selected_planner = planner;
+    show_cached_route();
+}
+
 ReferencePathMode TerrainPathDemo::reference_path_mode() const noexcept {
     return m_reference_path_mode;
 }
@@ -220,8 +296,12 @@ void TerrainPathDemo::set_reference_path_mode(ReferencePathMode mode) {
         return;
     }
     m_reference_path_mode = mode;
-    if (m_has_result) {
-        clear_result("Reference changed. Build the route again.");
+    if (m_voxnav_result) {
+        m_voxnav_result.reset();
+        if (m_selected_planner == TerrainPlanner::voxnav) {
+            m_overlay.clear_result();
+            m_status = "Reference changed. Build the route again.";
+        }
     }
 }
 
@@ -234,8 +314,12 @@ void TerrainPathDemo::set_goal_connection_mode(GoalConnectionMode mode) {
         return;
     }
     m_goal_connection_mode = mode;
-    if (m_has_result) {
-        clear_result("Goal connection mode changed. Build the route again.");
+    if (m_voxnav_result) {
+        m_voxnav_result.reset();
+        if (m_selected_planner == TerrainPlanner::voxnav) {
+            m_overlay.clear_result();
+            m_status = "Goal connection mode changed. Build the route again.";
+        }
     }
 }
 
@@ -251,8 +335,12 @@ bool TerrainPathDemo::build_path(const Camera& camera) {
         return false;
     }
 
+    if (m_selected_planner == TerrainPlanner::smac) {
+        return start_smac(camera, start, goal);
+    }
+
     m_overlay.begin_search(m_render_origin);
-    m_has_result = false;
+    m_voxnav_result.reset();
     m_status = "Preparing the search...";
     const auto previous_result = m_planner.request_result_generation();
     const auto request_id = m_planner.request_path_replan(
@@ -269,11 +357,53 @@ bool TerrainPathDemo::build_path(const Camera& camera) {
     return true;
 }
 
+bool TerrainPathDemo::start_smac(
+    [[maybe_unused]] const Camera& camera,
+    [[maybe_unused]] const NonholonomicPos& start,
+    [[maybe_unused]] const NonholonomicPos& goal)
+{
+#ifdef CELERIS_HAS_SMAC
+    if (m_test_scene) {
+        const planning::SmacGridView view{
+            .camera = camera.position,
+            .radius = m_grid.params().render_distance,
+            .chunk_size = glm::ivec3(m_grid.params().chunk_size),
+            .origin = m_render_origin
+        };
+        try {
+            m_smac_search = std::async(
+                std::launch::async,
+                run_smac,
+                m_vehicle,
+                m_test_scene->scene.pillars,
+                view,
+                planar_pose(start),
+                planar_pose(goal)
+            );
+        } catch (const std::exception& error) {
+            m_status = error.what();
+            return false;
+        }
+        m_smac_origin = m_render_origin;
+        m_smac_result.reset();
+        m_overlay.begin_search(m_smac_origin);
+        m_status = "Smac is searching...";
+        return true;
+    }
+#endif
+    m_status = "Smac requires a flat test scene and a build with Nav2.";
+    return false;
+}
+
 void TerrainPathDemo::set_search_speed(uint32_t expansions_per_second) {
     m_planner.set_search_speed(expansions_per_second);
 }
 
 void TerrainPathDemo::poll_result() {
+    if (m_smac_search.valid()) {
+        poll_smac();
+        return;
+    }
     if (!m_active_search) {
         return;
     }
@@ -314,30 +444,64 @@ void TerrainPathDemo::poll_result() {
     }
 }
 
-void TerrainPathDemo::show_result(const PathPlanner::PathPlannerResult& result, glm::dvec2 origin) {
-    m_has_result = true;
-    m_overlay.set_result(result, origin);
-    if (!result.error.empty()) {
-        m_status = result.error;
-        return;
+void TerrainPathDemo::poll_smac() {
+    if (m_smac_search.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        const auto result = m_smac_search.get();
+        show_route({
+            TerrainRouteOverlay::geometry(result.path),
+            m_smac_origin,
+            smac_status(result)
+        });
     }
+}
 
-    m_status = result.nonholonomic_astar_path.empty()
-        ? "No route found to the goal with the requested heading."
-        : "Route ready.";
-    if (result.motion_trace.truncated) {
-        m_status += " The search display reached its segment limit.";
+void TerrainPathDemo::show_result(const PathPlanner::PathPlannerResult& result, glm::dvec2 origin) {
+    std::string status = result.error;
+    if (status.empty()) {
+        status = result.nonholonomic_astar_path.empty()
+            ? "No route found to the goal with the requested heading."
+            : "VoxNav route ready.";
     }
+    if (result.motion_trace.truncated) {
+        status += " The search display reached its segment limit.";
+    }
+    show_route({m_overlay.geometry(result), origin, std::move(status)});
+}
+
+void TerrainPathDemo::show_route(DisplayedRoute route) {
+    selected_result() = std::move(route);
+    show_cached_route();
+}
+
+void TerrainPathDemo::show_cached_route() {
+    const auto& result = selected_result();
+    if (result) {
+        m_overlay.set_segments(result->geometry, result->origin);
+        m_status = result->status;
+    } else {
+        m_overlay.clear_result();
+        m_status = has_start() && has_goal()
+            ? "Ready to build the route."
+            : "Set a start and a goal to build a route.";
+    }
+}
+
+std::optional<TerrainPathDemo::DisplayedRoute>& TerrainPathDemo::selected_result() {
+    return m_selected_planner == TerrainPlanner::smac ? m_smac_result : m_voxnav_result;
 }
 
 void TerrainPathDemo::clear_result(const char* status) {
     m_overlay.clear_result();
-    m_has_result = false;
+    m_voxnav_result.reset();
+    m_smac_result.reset();
     m_status = status;
 }
 
 void TerrainPathDemo::stop() noexcept {
     m_planner.stop();
+    if (m_smac_search.valid()) {
+        m_smac_search.wait();
+    }
 }
 
 bool TerrainPathDemo::has_start() const noexcept {
@@ -349,7 +513,7 @@ bool TerrainPathDemo::has_goal() const noexcept {
 }
 
 bool TerrainPathDemo::busy() const noexcept {
-    return m_active_search.has_value();
+    return m_active_search.has_value() || m_smac_search.valid();
 }
 
 const std::string& TerrainPathDemo::status() const noexcept {

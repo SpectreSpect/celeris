@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "path_planner.h"
+#include "planner_route.h"
 #include "../renderer/scene_object.h"
 #include "../voxel_grid_vulkan/terrain/perlin_terrain.h"
 
@@ -77,6 +78,12 @@ public:
     void set_reference_waypoints(std::span<const NonholonomicPos> waypoints);
 
     void set_result(const PathPlanner::PathPlannerResult& result, glm::dvec2 request_origin);
+
+    [[nodiscard]]
+    Geometry geometry(const PathPlanner::PathPlannerResult& result) const;
+
+    [[nodiscard]]
+    static Geometry geometry(std::span<const planning::PathPoint> route);
 
     void clear_result();
 

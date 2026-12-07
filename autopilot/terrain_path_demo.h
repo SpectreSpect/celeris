@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <future>
 #include <optional>
 #include <string>
 
@@ -8,10 +9,12 @@
 
 #include "path_planner.h"
 #include "planner_test_scene.h"
+#include "smac_runner.h"
+#include "terrain_planner.h"
+#include "terrain_route_overlay.h"
 #include "../voxel_grid_vulkan/terrain/perlin_terrain.h"
 
 class Camera;
-class TerrainRouteOverlay;
 class Window;
 
 /*
@@ -45,6 +48,14 @@ public:
     void set_start(const Camera& camera);
 
     void set_goal(const Camera& camera);
+
+    [[nodiscard]]
+    TerrainPlanner planner() const noexcept;
+
+    [[nodiscard]]
+    static bool smac_is_built() noexcept;
+
+    void set_planner(TerrainPlanner planner);
 
     [[nodiscard]]
     ReferencePathMode reference_path_mode() const noexcept;
@@ -94,6 +105,12 @@ private:
         glm::dvec2 origin;
     };
 
+    struct DisplayedRoute {
+        TerrainRouteOverlay::Geometry geometry;
+        glm::dvec2 origin;
+        std::string status;
+    };
+
     static Marker world_marker(const planner_test_scene::Pose& pose);
 
     void update_surface(const terrain::Settings& settings, const Camera& camera);
@@ -106,13 +123,24 @@ private:
 
     void clear_result(const char* status);
 
+    bool start_smac(const Camera& camera, const NonholonomicPos& start, const NonholonomicPos& goal);
+
+    void poll_smac();
+
     void show_result(const PathPlanner::PathPlannerResult& result, glm::dvec2 origin);
+
+    void show_route(DisplayedRoute route);
+
+    void show_cached_route();
+
+    std::optional<DisplayedRoute>& selected_result();
 
     VoxelGrid& m_grid;
     TerrainRouteOverlay& m_overlay;
     float m_boundary_margin;
     PathIntersectionDetector m_collision_detector;
     PathPlanner m_planner;
+    VehicleGeometry m_vehicle;
 
     std::optional<ActiveScene> m_test_scene;
     terrain::Settings m_surface;
@@ -121,7 +149,11 @@ private:
     std::optional<Marker> m_goal;
     ReferencePathMode m_reference_path_mode = ReferencePathMode::unimpended;
     GoalConnectionMode m_goal_connection_mode = GoalConnectionMode::normal;
+    TerrainPlanner m_selected_planner = TerrainPlanner::voxnav;
     std::optional<ActiveSearch> m_active_search;
-    bool m_has_result = false;
+    std::future<planning::SmacResult> m_smac_search;
+    glm::dvec2 m_smac_origin{0.0};
+    std::optional<DisplayedRoute> m_voxnav_result;
+    std::optional<DisplayedRoute> m_smac_result;
     std::string m_status = "Set a start and a goal to build a route.";
 };

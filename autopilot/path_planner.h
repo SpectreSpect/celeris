@@ -34,6 +34,7 @@ public:
         uint32_t footprint_samples = 5; //5
         uint32_t footprint_horizontal_inflation = 1;
         uint32_t footprint_vertical_inflation = 1;
+        Footprint::CollisionMode footprint_collision = Footprint::CollisionMode::centerline;
         NonholonomicAStar::NonholonomicAStarDesc nonholonomic_astar;
         bool publish_search_progress = false;
     };

@@ -15,6 +15,11 @@ cmake --build build/smac --target planner_benchmark
 ./build/smac/planner_benchmark --compare-smac comparison.csv
 ```
 
+The same build exposes **Smac Hybrid A*** in the app. Launch `./build/smac/app`,
+choose a flat test scene, select the planner under **A* → Planner**, and press **3**.
+The app keeps the latest result from each planner for the current scene and markers.
+Smac shows its final route over the loaded flat map, including any pillars placed by hand.
+
 `--compare-smac` compares VoxNav-GPU with the unimpended guide against Smac across all
 flat scenes. Combine it with `--compare-turns` to run both VoxNav-GPU guide modes and Smac
 on the right-angle scenes. The CSV's `planner` field includes the installed Smac version.
@@ -31,6 +36,9 @@ the Nav2 plugin's path smoothing. Smac's search tolerance uses its heuristic, an
 goal tolerances describe the common validation of the returned poses.
 
 The same validator checks both routes against the vehicle's swept body on the flat map.
+A VoxNav-GPU run uses the configured vehicle dimensions for collision checks by default
+and reports `voxnav_gpu_vehicle_bounds` in the CSV. Use `--legacy-footprint` to reproduce
+the previous centerline-only VoxNav-GPU checks, reported as `voxnav_gpu`.
 A planner can report `found` while the validator records `invalid_path`. Read `status` for
 valid route counts. The validator uses the interpolation between each planner's returned
 samples. Search time excludes map setup and validation. Smac's reported reverse length and

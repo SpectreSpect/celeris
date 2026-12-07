@@ -1,6 +1,7 @@
 #pragma once
 
 #include <mutex>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -33,6 +34,7 @@ public:
     glm::vec3 voxel_to_world_pos(const glm::ivec3& p) const;
     glm::vec3 voxel_center_world_pos(const glm::ivec3& p) const;
     bool is_solid(glm::ivec3 pos);
+    bool is_body_column_blocked(glm::ivec3 base, uint32_t height_in_voxels);
     bool exceeds_curvature_limit(glm::ivec3 pos);
     bool check_footprint(glm::vec3 origin, glm::vec3 offsets, uint32_t max_step_up);
     bool adjust_to_ground(
@@ -148,7 +150,9 @@ private:
     VulkanBuffer m_dirty_chunk_position_buffer;
 
     std::unordered_map<uint64_t, VoxelGridChunk> m_chunk_cache;
+    std::unordered_map<uint32_t, std::unordered_map<uint64_t, VoxelGridChunk>> m_body_chunks;
+    uint64_t m_body_cache_epoch = 0;
     std::mutex m_chunk_cache_mutex;
     std::mutex m_metrics_mutex;
-    std::vector<glm::vec4> m_dirty_chunk_positions;
+    std::vector<glm::ivec4> m_dirty_chunk_positions;
 };

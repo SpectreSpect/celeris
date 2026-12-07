@@ -56,6 +56,9 @@ namespace {
         TerrainPathDemo& planning,
         TerrainPanel& panel)
     {
+        if (actions.planner) {
+            planning.set_planner(*actions.planner);
+        }
         if (actions.reference_mode) {
             planning.set_reference_path_mode(*actions.reference_mode);
         }
@@ -191,6 +194,8 @@ int main() {
                 .has_goal = planning.has_goal(),
                 .busy = planning.busy(),
                 .status = planning.status().c_str(),
+                .planner = planning.planner(),
+                .smac_is_built = TerrainPathDemo::smac_is_built(),
                 .reference_mode = planning.reference_path_mode(),
                 .goal_connection_mode = planning.goal_connection_mode()
             },

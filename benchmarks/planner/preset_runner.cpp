@@ -25,11 +25,13 @@ namespace planner_benchmark {
 
         PathPlanner::Desc preset_planner_desc(
             const VehicleGeometry& vehicle,
-            PresetRunner::GoalAcceptance goal_acceptance)
+            PresetRunner::GoalAcceptance goal_acceptance,
+            Footprint::CollisionMode collision_mode)
         {
             PathPlanner::Desc desc;
             desc.footprint_horizontal_inflation = 0;
             desc.footprint_vertical_inflation = 0;
+            desc.footprint_collision = collision_mode;
             desc.publish_search_progress = false;
 
             auto& search = desc.nonholonomic_astar;
@@ -52,7 +54,8 @@ namespace planner_benchmark {
         terrain_test::VoxelGridFixture& fixture,
         const VehicleGeometry& vehicle,
         VulkanSubmitContext submit,
-        GoalAcceptance goal_acceptance)
+        GoalAcceptance goal_acceptance,
+        Footprint::CollisionMode collision_mode)
         :   detector(
                 fixture.engine().physical_device(),
                 fixture.engine().device(),
@@ -68,13 +71,15 @@ namespace planner_benchmark {
                 fixture.grid(),
                 detector,
                 vehicle,
-                preset_planner_desc(vehicle, goal_acceptance)
+                preset_planner_desc(vehicle, goal_acceptance, collision_mode)
             )
     {
         planner.start(std::move(submit));
     }
 
-    PresetRunner::PresetRunner(GoalAcceptance goal_acceptance)
+    PresetRunner::PresetRunner(
+        GoalAcceptance goal_acceptance,
+        Footprint::CollisionMode collision_mode)
         :   m_fixture(preset_grid_desc()),
             m_vehicle(load_vehicle_geometry(
                 path_utils::executable_dir() / "configs/vehicles/gazelle_next_sim.yaml"
@@ -86,7 +91,8 @@ namespace planner_benchmark {
                     m_fixture.engine().device(),
                     m_fixture.engine().graphics_queue()
                 ),
-                goal_acceptance
+                goal_acceptance,
+                collision_mode
             )
     {}
 

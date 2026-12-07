@@ -60,7 +60,13 @@ OccupancyGrid3D::OccupancyGrid3D(
 
         command_buffer.dispatch_indirect(voxel_grid.buffers().dispatch_args);
 
-        m_dirty_chunk_position_buffer.memory_barrier_compute_write_to_compute_write_read(command_buffer);
+        m_dirty_chunk_position_buffer.memory_barrier(
+            command_buffer,
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            VK_ACCESS_SHADER_WRITE_BIT,
+            VK_PIPELINE_STAGE_HOST_BIT,
+            VK_ACCESS_HOST_READ_BIT
+        );
     });
 
     voxel_grid.add_next_to_update_submit_callbacks([&](VoxelGrid& voxel_grid) {
@@ -73,11 +79,15 @@ OccupancyGrid3D::OccupancyGrid3D(
 
         m_dirty_chunk_position_buffer.read(
             m_dirty_chunk_positions.data(), 
-            dirty_chunk_position_count * sizeof(uint32_t), 
-            sizeof(uint32_t)
+            dirty_chunk_position_count * sizeof(glm::ivec4),
+            sizeof(glm::ivec4)
         );
 
         std::lock_guard lock(m_chunk_cache_mutex);
+        if (dirty_chunk_position_count > 0) {
+            m_body_chunks.clear();
+            ++m_body_cache_epoch;
+        }
         for (int i = 0; i < dirty_chunk_position_count; i++) {
             glm::ivec4 center_chunk_pos = m_dirty_chunk_positions[i];
             uint64_t center_chunk_key = math_utils::pack_key(
@@ -111,6 +121,8 @@ void OccupancyGrid3D::clear_cache() {
     {
         std::lock_guard lock(m_chunk_cache_mutex);
         m_chunk_cache.clear();
+        m_body_chunks.clear();
+        ++m_body_cache_epoch;
     }
 
     {
@@ -354,6 +366,40 @@ bool OccupancyGrid3D::is_solid(glm::ivec3 pos) {
 
 bool OccupancyGrid3D::exceeds_curvature_limit(glm::ivec3 pos) {
     return voxel_data(pos).exceeds_curvature_limit();
+}
+
+bool OccupancyGrid3D::is_body_column_blocked(glm::ivec3 base, uint32_t height_in_voxels) {
+    const uint32_t chunk_height = m_voxel_grid->params().chunk_size.y;
+    while (height_in_voxels > 0) {
+        const uint32_t height = std::min(height_in_voxels, chunk_height);
+        const auto chunk_pos = m_voxel_grid->chunk_pos_from_voxel_pos(base);
+        const auto key = math_utils::pack_key(chunk_pos.x, chunk_pos.y, chunk_pos.z);
+        const auto local = m_voxel_grid->pos_in_chunk_from_global_voxel_pos(chunk_pos, base);
+        {
+            std::unique_lock lock(m_chunk_cache_mutex);
+            for (;;) {
+                auto& chunks = m_body_chunks[height];
+                const auto cached = chunks.find(key);
+                if (cached != chunks.end()) {
+                    if (cached->second.voxel(glm::uvec3(local)).is_solid()) {
+                        return true;
+                    }
+                    break;
+                }
+
+                const auto epoch = m_body_cache_epoch;
+                lock.unlock();
+                auto loaded = m_voxel_grid->read_and_inflate_chunk(chunk_pos, height);
+                lock.lock();
+                if (epoch == m_body_cache_epoch) {
+                    m_body_chunks[height].try_emplace(key, std::move(loaded));
+                }
+            }
+        }
+        base.y += static_cast<int>(height);
+        height_in_voxels -= height;
+    }
+    return false;
 }
 
 bool OccupancyGrid3D::check_footprint(glm::vec3 origin, glm::vec3 offsets, uint32_t max_step_up) {

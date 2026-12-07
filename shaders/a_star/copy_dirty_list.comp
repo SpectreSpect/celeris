@@ -14,11 +14,14 @@ layout(local_size_x = 256) in;
 //     uint dirty_flags; 
 // };
 
-layout(std430, set = 0, binding=0) buffer DirtyListBuf { uint dirty_count; uint dirty_list[]; };
+layout(std430, set = 0, binding=0) readonly buffer DirtyListBuf {
+    uint dirty_count;
+    uint dirty_list[];
+};
 layout(std430, set = 0, binding=1) buffer OutputDirtyChunkPositionBuf { 
     uint dirty_chunk_position_count; 
     uint pad[3]; 
-    vec4 output_dirty_chunk_positions[]; 
+    ivec4 output_dirty_chunk_positions[];
 };
 layout(std430, set = 0, binding=2) buffer ChunkMetaBuf { ChunkMeta meta[]; };
 
@@ -39,9 +42,8 @@ void main() {
         return;
     }    
     
-    if (x_id >= dirty_count) return;
-        
-    uint dirty_chunk_id = x_id + 1;
+    uint dirty_chunk_id = x_id - 1;
+    if (dirty_chunk_id >= dirty_count) return;
     
     // ivec3 unpack_key_to_coord(uvec2 key2, uint pack_offset, uint pack_bits) 
     uint chunk_id = dirty_list[dirty_chunk_id];

@@ -2,13 +2,24 @@
 
 #include <cstddef>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
-#include "autopilot/planner_test_scene.h"
-#include "path_metrics.h"
+#include <glm/vec3.hpp>
 
-namespace planner_benchmark {
+#include "planner_route.h"
+#include "vehicle_geometry.h"
+#include "../voxel_grid_vulkan/terrain/flat_terrain.h"
+
+namespace planning {
+    struct SmacGridView {
+        glm::vec3 camera; // Camera in the local voxel grid, in metres.
+        float radius;
+        glm::ivec3 chunk_size;
+        glm::dvec2 origin; // World X/Z at the local grid's origin, aligned to chunks.
+    };
+
     enum class SmacTermination {
         found,
         no_path,
@@ -26,7 +37,7 @@ namespace planner_benchmark {
     };
 
     /*
-        Runs the installed Nav2 Smac Hybrid-A* search on the benchmark's flat binary map.
+        Runs the installed Nav2 Smac Hybrid-A* search on a flat binary voxel map.
         Use one sequential runner at a time because Nav2 Humble shares Hybrid state
         between search instances. Load a scene before planning, and keep it loaded for
         the duration of a request.
@@ -41,7 +52,8 @@ namespace planner_benchmark {
 
         ~SmacRunner();
 
-        void load(const planner_test_scene::Scene& scene);
+        // Pillars use absolute indices at the test-scene resolution. Planning poses are local.
+        void load(std::span<const terrain::Pillar> pillars, const SmacGridView& view);
 
         /*
             Coordinates refer to the rear axle. The native samples are returned in
@@ -52,8 +64,8 @@ namespace planner_benchmark {
         */
         [[nodiscard]]
         SmacResult plan(
-            const planner_test_scene::Pose& start,
-            const planner_test_scene::Pose& goal);
+            const Pose& start,
+            const Pose& goal);
 
     private:
         class Impl;

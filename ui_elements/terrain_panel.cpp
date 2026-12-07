@@ -97,20 +97,54 @@ namespace {
         return actions;
     }
 
-    void draw_route_legend() {
-        ImGui::TextDisabled("Black  Visited");
-        ImGui::SetItemTooltip("Incoming motion of a state taken from the search queue.");
-        ImGui::SameLine();
-        ImGui::TextColored({1.0f, 0.84f, 0.12f, 1.0f}, "Yellow  Blocked");
-        ImGui::SetItemTooltip("Checked samples before a blocked move was rejected.");
+    void draw_route_legend(TerrainPlanner planner) {
+        if (planner == TerrainPlanner::voxnav) {
+            ImGui::TextDisabled("Black  Visited");
+            ImGui::SetItemTooltip("Incoming motion of a state taken from the search queue.");
+            ImGui::SameLine();
+            ImGui::TextColored({1.0f, 0.84f, 0.12f, 1.0f}, "Yellow  Blocked");
+            ImGui::SetItemTooltip("Checked samples before a blocked move was rejected.");
+        }
         ImGui::TextColored({1.0f, 0.25f, 0.23f, 1.0f}, "Red  Forward");
         ImGui::SameLine();
         ImGui::TextColored({0.36f, 0.60f, 1.0f, 1.0f}, "Blue  Reverse");
-        ImGui::TextColored({0.65f, 1.0f, 0.22f, 1.0f}, "Lime  Raw A*");
-        ImGui::SetItemTooltip("The route from the grid search before shortening.");
-        ImGui::SameLine();
-        ImGui::TextColored({0.20f, 1.0f, 0.94f, 1.0f}, "Cyan  Waypoints");
-        ImGui::SetItemTooltip("The reference points supplied to Hybrid A* in this run.");
+        if (planner == TerrainPlanner::voxnav) {
+            ImGui::TextColored({0.65f, 1.0f, 0.22f, 1.0f}, "Lime  Raw A*");
+            ImGui::SetItemTooltip("The route from the grid search before shortening.");
+            ImGui::SameLine();
+            ImGui::TextColored({0.20f, 1.0f, 0.94f, 1.0f}, "Cyan  Waypoints");
+            ImGui::SetItemTooltip("The reference points supplied to Hybrid A* in this run.");
+        }
+    }
+
+    void draw_planner_picker(
+        const TerrainPanel::PlanningState& state,
+        bool perlin,
+        TerrainPanel::PlanningActions& actions)
+    {
+        constexpr auto voxnav = "VoxNav-GPU";
+        constexpr auto smac = "Smac Hybrid A*";
+        const bool using_smac = state.planner == TerrainPlanner::smac;
+        if (!ImGui::BeginCombo("Planner", using_smac ? smac : voxnav)) {
+            return;
+        }
+        if (ImGui::Selectable(voxnav, !using_smac)) {
+            actions.planner = TerrainPlanner::voxnav;
+        }
+
+        const bool available = state.smac_is_built && !perlin;
+        ImGui::BeginDisabled(!available);
+        if (ImGui::Selectable(smac, using_smac)) {
+            actions.planner = TerrainPlanner::smac;
+        }
+        if (!available && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            ImGui::SetTooltip(
+                "%s",
+                state.smac_is_built ? "Choose a flat test scene." : "This build has no Nav2 Smac."
+            );
+        }
+        ImGui::EndDisabled();
+        ImGui::EndCombo();
     }
 
     void draw_reference_modes(ReferencePathMode current, TerrainPanel::PlanningActions& actions) {
@@ -135,6 +169,7 @@ namespace {
         ImGui::SeparatorText("A*");
         ImGui::TextWrapped("Fly to a point and look along the desired heading.");
         ImGui::BeginDisabled(state.busy);
+        draw_planner_picker(state, perlin, actions);
         if (ImGui::Button("Set start (1)")) {
             actions.set_start = true;
         }
@@ -142,14 +177,16 @@ namespace {
         if (ImGui::Button("Set goal (2)")) {
             actions.set_goal = true;
         }
-        draw_reference_modes(state.reference_mode, actions);
-        bool early_shots = state.goal_connection_mode == GoalConnectionMode::normal;
-        if (ImGui::Checkbox("Early Reeds-Shepp shots", &early_shots)) {
-            actions.goal_connection_mode = early_shots
-                ? GoalConnectionMode::normal
-                : GoalConnectionMode::near_goal_only;
+        if (state.planner == TerrainPlanner::voxnav) {
+            draw_reference_modes(state.reference_mode, actions);
+            bool early_shots = state.goal_connection_mode == GoalConnectionMode::normal;
+            if (ImGui::Checkbox("Early Reeds-Shepp shots", &early_shots)) {
+                actions.goal_connection_mode = early_shots
+                    ? GoalConnectionMode::normal
+                    : GoalConnectionMode::near_goal_only;
+            }
+            ImGui::SetItemTooltip("Try a direct connection before entering the goal tolerance.");
         }
-        ImGui::SetItemTooltip("Try a direct connection before entering the goal tolerance.");
 
         ImGui::BeginDisabled(!state.has_start || !state.has_goal);
         if (ImGui::Button("Build path (3)")) {
@@ -265,12 +302,14 @@ TerrainPanel::PlanningActions TerrainPanel::update(
             ImGui::EndDisabled();
         }
         draw_planning_actions(planning, m_settings, !scene, actions);
-        draw_search_speed(actions);
+        if (planning.planner == TerrainPlanner::voxnav) {
+            draw_search_speed(actions);
+        }
         if (!scene && m_settings.show_slope_obstacles) {
             ImGui::TextColored({0.85f, 0.25f, 0.60f, 1.0f}, "Magenta  Slope obstacle");
         }
         ImGui::TextWrapped("%s", planning.status);
-        draw_route_legend();
+        draw_route_legend(planning.planner);
         draw_flight_help(world_position);
         ImGui::PopItemWidth();
     }

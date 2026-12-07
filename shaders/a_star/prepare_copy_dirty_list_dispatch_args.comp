@@ -7,5 +7,5 @@ layout(std430, set = 0, binding=0) buffer DirtyListBuf { uint dirty_count; uint 
 layout(std430, set = 0, binding=1) buffer DispatchBuf { uvec3 dispatch_buf; };
 
 void main() {
-    dispatch_buf.x = dirty_count + 1;
+    dispatch_buf = uvec3(dirty_count / 256u + 1u, 1u, 1u);
 }

@@ -476,6 +476,12 @@ void TerrainRouteOverlay::set_result(
     const PathPlanner::PathPlannerResult& result,
     glm::dvec2 request_origin)
 {
+    set_segments(geometry(result), request_origin);
+}
+
+TerrainRouteOverlay::Geometry TerrainRouteOverlay::geometry(
+    const PathPlanner::PathPlannerResult& result) const
+{
     Geometry segments;
     append_trace_segments(segments, result.motion_trace.segments);
     assign_guide(segments.guide, result.plain_astar_path.path, m_state->voxel);
@@ -486,7 +492,21 @@ void TerrainRouteOverlay::set_result(
         auto& group = chosen[i].dir < 0 ? segments.reverse : segments.forward;
         group.push_back({horizontal(chosen[i - 1].pos), horizontal(chosen[i].pos)});
     }
-    set_segments(std::move(segments), request_origin);
+    return segments;
+}
+
+TerrainRouteOverlay::Geometry TerrainRouteOverlay::geometry(
+    std::span<const planning::PathPoint> route)
+{
+    Geometry segments;
+    for (std::size_t i = 1; i < route.size(); ++i) {
+        auto& group = route[i].direction < 0 ? segments.reverse : segments.forward;
+        group.push_back({
+            glm::vec2(route[i - 1].pose.position),
+            glm::vec2(route[i].pose.position)
+        });
+    }
+    return segments;
 }
 
 void TerrainRouteOverlay::clear_result() {

@@ -667,7 +667,17 @@ void NonholonomicAStar::initialize(
     m_state.goal_connection_mode = goal_connection_mode;
     m_state.reeds_shepp_shot_requested = m_params.force_reeds_shepp_shot;
 
-    if (m_params.require_exact_goal && (!ground_endpoint(start_pos) || !ground_endpoint(end_pos))) {
+    const bool check_body = m_footprint->checks_vehicle_bounds();
+    const bool valid_start_ground = !(check_body || m_params.require_exact_goal) ||
+        ground_endpoint(start_pos);
+    if (!valid_start_ground ||
+        (m_params.require_exact_goal && !ground_endpoint(end_pos)) ||
+        (check_body && !m_footprint->is_passible(
+            start_pos,
+            m_params.max_step_up,
+            m_params.max_drop,
+            m_params.max_y_diff,
+            m_params.allow_flying_over_precipices))) {
         m_state.termination = SearchTermination::invalid_endpoints;
         if (observer && !observer->reference_path_ready({})) {
             m_state.termination = SearchTermination::cancelled;
@@ -931,7 +941,8 @@ bool NonholonomicAStar::try_reeds_shepp_shot(
             m_params.max_drop,
             m_params.max_y_diff,
             m_params.allow_flying_over_precipices,
-            m_params.max_motion_trace_segments > 0
+            m_params.max_motion_trace_segments > 0,
+            &start
         );
 
         if (!footprint_path.is_passible) {
@@ -1071,7 +1082,8 @@ bool NonholonomicAStar::find_nonholomic_path_step() {
                 m_params.max_drop,
                 m_params.max_y_diff,
                 m_params.allow_flying_over_precipices,
-                m_params.max_motion_trace_segments > 0
+                m_params.max_motion_trace_segments > 0,
+                &cur_cell.pos
             );
             if (!footprint_path.is_passible) {
                 record_motion(

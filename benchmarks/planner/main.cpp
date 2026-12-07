@@ -18,8 +18,9 @@
 #include "path_metrics.h"
 #include "preset_runner.h"
 
-#ifdef CELERIS_HAS_SMAC_BENCHMARK
-#include "smac_runner.h"
+#ifdef CELERIS_HAS_SMAC
+#include "autopilot/smac_runner.h"
+#include "preset_grid.h"
 #endif
 
 namespace planner_benchmark {
@@ -32,15 +33,18 @@ namespace planner_benchmark {
             std::string_view output;
             bool compare_turns = false;
             bool compare_smac = false;
+            bool legacy_footprint = false;
         };
 
         void print_usage(std::ostream& out) {
-            out << "Usage: planner_benchmark [--compare-turns] [--compare-smac] <output.csv>\n"
+            out << "Usage: planner_benchmark [--compare-turns] [--compare-smac] "
+                "[--legacy-footprint] <output.csv>\n"
                 "By default runs all flat presets with the unimpended path.\n"
                 "--compare-turns runs both reference modes on each right-angle preset "
                 "with Reeds–Shepp connections allowed only near the goal.\n"
                 "--compare-smac adds Nav2 Smac Hybrid A* to each selected scene "
                 "(requires CELERIS_BUILD_SMAC_BENCHMARK=ON).\n"
+                "--legacy-footprint uses the previous centerline check for VoxNav-GPU.\n"
                 "A display connection is required for Vulkan.\n";
         }
 
@@ -59,6 +63,8 @@ namespace planner_benchmark {
                     options.compare_turns = true;
                 } else if (flag == "--compare-smac" && !options.compare_smac) {
                     options.compare_smac = true;
+                } else if (flag == "--legacy-footprint" && !options.legacy_footprint) {
+                    options.legacy_footprint = true;
                 } else {
                     return std::nullopt;
                 }
@@ -129,9 +135,14 @@ namespace planner_benchmark {
             std::string_view goal_connection_mode;
         };
 
-        PlannerProfile voxnav_profile(ReferencePathMode mode, GoalConnectionMode connection) {
+        PlannerProfile voxnav_profile(
+            ReferencePathMode mode,
+            GoalConnectionMode connection,
+            Footprint::CollisionMode footprint)
+        {
             return {
-                "voxnav_gpu",
+                footprint == Footprint::CollisionMode::vehicle_bounds
+                    ? "voxnav_gpu_vehicle_bounds" : "voxnav_gpu",
                 mode == ReferencePathMode::unimpended ? "unimpended" : "raw_a_star",
                 connection == GoalConnectionMode::near_goal_only ? "near_goal_only" : "normal"
             };
@@ -253,7 +264,10 @@ namespace planner_benchmark {
             return run;
         }
 
-#ifdef CELERIS_HAS_SMAC_BENCHMARK
+#ifdef CELERIS_HAS_SMAC
+        using planning::SmacRunner;
+        using planning::SmacTermination;
+
         constexpr PlannerProfile smac_profile{
             "nav2_smac_hybrid_reeds_shepp_" CELERIS_SMAC_VERSION,
             "",
@@ -281,8 +295,16 @@ namespace planner_benchmark {
             const planner_test_scene::Scene& scene,
             const VehicleGeometry& vehicle)
         {
-            runner.load(scene);
-            const auto result = runner.plan(scene.start, scene.goal);
+            runner.load(scene.pillars, {
+                .camera = preset_grid_view,
+                .radius = preset_grid_radius,
+                .chunk_size = preset_grid_chunk_size,
+                .origin = glm::dvec2(0.0)
+            });
+            const auto result = runner.plan(
+                {scene.start.position, scene.start.heading},
+                {scene.goal.position, scene.goal.heading}
+            );
             const auto termination = termination_name(result.termination);
             Run run{
                 .status = termination,
@@ -348,8 +370,11 @@ namespace planner_benchmark {
             ReferencePathMode::raw_a_star
         };
         const auto active_modes = std::span(modes).first(options.compare_turns ? modes.size() : 1);
-        PresetRunner runner;
-#ifdef CELERIS_HAS_SMAC_BENCHMARK
+        const auto footprint = options.legacy_footprint
+            ? Footprint::CollisionMode::centerline
+            : Footprint::CollisionMode::vehicle_bounds;
+        PresetRunner runner(PresetRunner::GoalAcceptance::tolerance, footprint);
+#ifdef CELERIS_HAS_SMAC
         std::optional<SmacRunner> smac;
         if (options.compare_smac) {
             const auto& vehicle = runner.vehicle();
@@ -371,12 +396,12 @@ namespace planner_benchmark {
                 const auto connection = right_angle
                     ? GoalConnectionMode::near_goal_only
                     : GoalConnectionMode::normal;
-                auto profile = voxnav_profile(active_modes.front(), connection);
+                auto profile = voxnav_profile(active_modes.front(), connection, footprint);
                 try {
                     const auto scene = planner_test_scene::make(choice.preset);
                     runner.load(scene);
                     for (const auto mode : active_modes) {
-                        profile = voxnav_profile(mode, connection);
+                        profile = voxnav_profile(mode, connection, footprint);
                         write_run(
                             out,
                             group,
@@ -385,7 +410,7 @@ namespace planner_benchmark {
                             run_voxnav(runner, scene, mode, connection)
                         );
                     }
-#ifdef CELERIS_HAS_SMAC_BENCHMARK
+#ifdef CELERIS_HAS_SMAC
                     if (smac) {
                         profile = smac_profile;
                         write_run(
@@ -421,7 +446,7 @@ int main(int argc, char** argv) {
         planner_benchmark::print_usage(std::cerr);
         return 2;
     }
-#ifndef CELERIS_HAS_SMAC_BENCHMARK
+#ifndef CELERIS_HAS_SMAC
     if (options->compare_smac) {
         std::cerr << "Smac comparison requires CELERIS_BUILD_SMAC_BENCHMARK=ON.\n";
         return 2;

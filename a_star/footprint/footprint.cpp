@@ -1,22 +1,26 @@
 #include "footprint.h"
 
-#include "../occupancy_grid_3d.h"
-
+#include <algorithm>
 #include <cmath>
+#include <numbers>
 #include <utility>
 
 #include <glm/ext/vector_int3.hpp>
+
+#include "../occupancy_grid_3d.h"
 
 Footprint::Footprint(
     OccupancyGrid3D& occupancy_grid,
     const VehicleGeometry& vehicle_geometry,
     uint32_t sample_count,
     uint32_t horizontal_inflation_size,
-    uint32_t vertical_inflation_size)
+    uint32_t vertical_inflation_size,
+    CollisionMode collision_mode)
     :   m_vehicle_geometry(vehicle_geometry),
         m_sample_count(sample_count),
         m_horizontal_inflation_size(horizontal_inflation_size),
         m_vertical_inflation_size(vertical_inflation_size),
+        m_collision_mode(collision_mode),
         m_grid(&occupancy_grid) {}
 
 bool Footprint::is_passible(
@@ -60,7 +64,9 @@ Footprint::SampleResult Footprint::sample(
             max_drop,
             max_y_diff,
             allow_flying_over_precepices
-        );
+        ) &&
+        (!checks_vehicle_bounds() ||
+            body_is_clear(rear_axle_pos, 0.0f, m_vehicle_geometry.size.y));
 
     return SampleResult{
         .positions = std::move(positions),
@@ -74,7 +80,8 @@ Footprint::PathResult Footprint::evaluate_path(
     int max_drop,
     int max_y_diff,
     bool allow_flying_over_precepices,
-    bool trace_rejection)
+    bool trace_rejection,
+    const NonholonomicPos* departure)
 {
     PathResult result;
     result.path = path;
@@ -101,26 +108,25 @@ Footprint::PathResult Footprint::evaluate_path(
                 max_step_up,
                 max_drop,
                 max_y_diff,
-                allow_flying_over_precepices
+                allow_flying_over_precepices,
+                departure
             );
         }
         return result;
     }
 
+    const NonholonomicPos* previous = departure;
     for (std::size_t i = 0; i < result.path.size(); ++i) {
-        if (!is_passible(
-                result.path[i],
-                max_step_up,
-                max_drop,
-                max_y_diff,
-                allow_flying_over_precepices))
-        {
+        const auto& pose = result.path[i];
+        if (!is_passible(pose, max_step_up, max_drop, max_y_diff, allow_flying_over_precepices) ||
+            (previous && !body_segment_is_clear(*previous, pose))) {
             result.is_passible = false;
             if (trace_rejection) {
                 result.checked_sample_count = i;
             }
             return result;
         }
+        previous = &pose;
     }
 
     result.checked_sample_count = result.path.size();
@@ -132,7 +138,8 @@ std::size_t Footprint::checked_prefix_length(
     int max_step_up,
     int max_drop,
     int max_y_diff,
-    bool allow_flying_over_precepices)
+    bool allow_flying_over_precepices,
+    const NonholonomicPos* departure)
 {
     if (path.size() < 2) {
         return 0;
@@ -141,10 +148,12 @@ std::size_t Footprint::checked_prefix_length(
     // A terrain failure can mask an earlier failing footprint along the path.
     // Replay the existing checks in order only when the rejected motion will be drawn.
     std::vector<glm::ivec3> ground_positions;
-    glm::vec3 previous = path.front().pos;
+    NonholonomicPos previous = departure ? *departure : path.front();
     for (std::size_t i = 0; i < path.size(); ++i) {
         NonholonomicPos pose = path[i];
-        pose.pos.y = previous.y;
+        if (i > 0) {
+            pose.pos.y = previous.pos.y;
+        }
         const bool grounded = m_grid->adjust_to_ground(
             pose.pos,
             max_step_up,
@@ -159,7 +168,7 @@ std::size_t Footprint::checked_prefix_length(
         if (i > 0) {
             ground_positions.clear();
             const bool connected = m_grid->get_ground_positions(
-                previous,
+                previous.pos,
                 pose.pos,
                 ground_positions,
                 max_step_up,
@@ -171,12 +180,81 @@ std::size_t Footprint::checked_prefix_length(
                 return i;
             }
         }
-        if (!is_passible(pose, max_step_up, max_drop, max_y_diff, allow_flying_over_precepices)) {
+        if (!is_passible(pose, max_step_up, max_drop, max_y_diff, allow_flying_over_precepices) ||
+            ((i > 0 || departure) && !body_segment_is_clear(previous, pose))) {
             return i;
         }
-        previous = pose.pos;
+        previous = pose;
     }
     return path.size();
+}
+
+bool Footprint::body_is_clear(const NonholonomicPos& pose, float padding, float height) {
+    const glm::vec2 forward(std::cos(pose.theta), std::sin(pose.theta));
+    const glm::vec2 lateral(-forward.y, forward.x);
+    const float half_length = m_vehicle_geometry.size.z * 0.5f;
+    const float half_width = m_vehicle_geometry.size.x * 0.5f;
+    const glm::vec2 center = glm::vec2(pose.pos.x, pose.pos.z) +
+        forward * (half_length - m_vehicle_geometry.rear_axle_from_rear);
+    const glm::vec2 extent = glm::abs(forward) * (half_length + padding) +
+        glm::abs(lateral) * (half_width + padding);
+
+    const glm::vec3 voxel = m_grid->voxel_size();
+    const glm::vec2 cell_size(voxel.x, voxel.z);
+    const glm::vec2 half_cell = cell_size * 0.5f;
+    // Include both cells at an exact horizontal boundary. The support voxel
+    // below the base, and voxels beginning at the roof height, are outside the body.
+    const glm::ivec2 first = glm::ivec2(glm::ceil((center - extent) / cell_size)) - 1;
+    const glm::ivec2 last = glm::ivec2(glm::floor((center + extent) / cell_size));
+    const int base = static_cast<int>(std::floor(pose.pos.y / voxel.y));
+    const int top = static_cast<int>(std::ceil((pose.pos.y + height) / voxel.y));
+    const float forward_limit = half_length + padding + glm::dot(half_cell, glm::abs(forward));
+    const float lateral_limit = half_width + padding + glm::dot(half_cell, glm::abs(lateral));
+
+    for (int z = first.y; z <= last.y; ++z) {
+        for (int x = first.x; x <= last.x; ++x) {
+            const glm::vec2 offset = glm::vec2(x, z) * cell_size + half_cell - center;
+            if (std::abs(glm::dot(offset, forward)) > forward_limit ||
+                std::abs(glm::dot(offset, lateral)) > lateral_limit) {
+                continue;
+            }
+            if (m_grid->is_body_column_blocked({x, base, z}, static_cast<uint32_t>(top - base))) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool Footprint::body_segment_is_clear(const NonholonomicPos& from, const NonholonomicPos& to) {
+    if (!checks_vehicle_bounds()) {
+        return true;
+    }
+
+    const glm::vec3 delta = to.pos - from.pos;
+    const float turn = std::remainder(to.theta - from.theta, 2.0f * std::numbers::pi_v<float>);
+    const float rear = m_vehicle_geometry.rear_axle_from_rear;
+    const float radius = std::hypot(
+        std::max(rear, m_vehicle_geometry.size.z - rear), m_vehicle_geometry.size.x * 0.5f
+    );
+    // Bound the deviation of any point of the body from the middle pose
+    // under linear position and shortest-angle interpolation.
+    const float padding = 0.5f * (std::hypot(delta.x, delta.z) + radius * std::abs(turn));
+    NonholonomicPos middle = from;
+    middle.pos += delta * 0.5f;
+    middle.theta += turn * 0.5f;
+    NonholonomicPos envelope = middle;
+    envelope.pos.y = std::min(from.pos.y, to.pos.y);
+    if (body_is_clear(envelope, padding, m_vehicle_geometry.size.y + std::abs(delta.y))) {
+        return true;
+    }
+
+    const auto voxel = m_grid->voxel_size();
+    const float precision = std::min({voxel.x, voxel.y, voxel.z}) / 64.0f;
+    if (padding <= precision && std::abs(delta.y) <= precision) {
+        return false;
+    }
+    return body_segment_is_clear(from, middle) && body_segment_is_clear(middle, to);
 }
 
 std::vector<glm::vec3> Footprint::sample_raw_positions(const NonholonomicPos& rear_axle_pos) const {
@@ -207,4 +285,8 @@ uint32_t Footprint::horizontal_inflation_size() const {
 
 uint32_t Footprint::vertical_inflation_size() const {
     return m_vertical_inflation_size;
+}
+
+bool Footprint::checks_vehicle_bounds() const noexcept {
+    return m_collision_mode == CollisionMode::vehicle_bounds;
 }

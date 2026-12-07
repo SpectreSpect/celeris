@@ -20,7 +20,9 @@ namespace planner_benchmark {
             exact
         };
 
-        explicit PresetRunner(GoalAcceptance goal_acceptance = GoalAcceptance::tolerance);
+        explicit PresetRunner(
+            GoalAcceptance goal_acceptance = GoalAcceptance::tolerance,
+            Footprint::CollisionMode collision_mode = Footprint::CollisionMode::vehicle_bounds);
 
         void load(const planner_test_scene::Scene& scene);
 
@@ -45,7 +47,8 @@ namespace planner_benchmark {
                 terrain_test::VoxelGridFixture& fixture,
                 const VehicleGeometry& vehicle,
                 VulkanSubmitContext submit,
-                GoalAcceptance goal_acceptance);
+                GoalAcceptance goal_acceptance,
+                Footprint::CollisionMode collision_mode);
 
             PathIntersectionDetector detector;
             PathPlanner planner;

@@ -4,21 +4,13 @@
 #include <optional>
 #include <span>
 
-#include <glm/vec2.hpp>
-
+#include "../../autopilot/planner_route.h"
 #include "../../autopilot/vehicle_geometry.h"
 #include "../../voxel_grid_vulkan/terrain/flat_terrain.h"
 
 namespace planner_benchmark {
-    struct Pose {
-        glm::dvec2 position; // Rear axle in world X/Z metres.
-        double heading; // Radians from +X toward +Z.
-    };
-
-    struct PathPoint {
-        Pose pose;
-        int direction; // +1 forward or -1 reverse on the interval arriving at this point.
-    };
+    using planning::PathPoint;
+    using planning::Pose;
 
     struct PathMetrics {
         double length_m = 0.0;

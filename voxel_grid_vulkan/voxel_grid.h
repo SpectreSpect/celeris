@@ -308,7 +308,14 @@ public:
         uint32_t positive_z_inflation_size);
     VoxelGridChunk read_chunk(glm::ivec3 chunk_pos);
     bool check_footprint(glm::vec3 origin, glm::vec3 offsets, uint32_t max_step_up);
-    std::vector<VoxelGridChunk> read_and_inflate_chunk(glm::ivec3 chunk_pos, uint32_t inflation_size);
+    /*
+        Returns the requested chunk's body occupancy. Each cell is solid in the
+        result if the source column contains an obstacle at that cell or in the
+        next height_in_voxels - 1 cells above it, including across a chunk boundary.
+        height_in_voxels must be in [1, chunk_size.y]. Missing source cells are empty.
+        Does not write to the source map or affect terrain support.
+    */
+    VoxelGridChunk read_and_inflate_chunk(glm::ivec3 chunk_pos, uint32_t height_in_voxels);
     glm::ivec3 chunk_pos_from_voxel_pos(glm::ivec3 voxel_pos);
     glm::ivec3 pos_in_chunk_from_global_voxel_pos(glm::ivec3 voxel_pos);
     glm::ivec3 pos_in_chunk_from_global_voxel_pos(glm::ivec3 chunk_pos, glm::ivec3 voxel_pos);

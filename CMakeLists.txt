@@ -21,7 +21,7 @@ find_package(yaml-cpp REQUIRED)
 
 include(CTest)
 option(CELERIS_BUILD_GPU_TESTS "Build Vulkan integration tests (require a display)" OFF)
-option(CELERIS_BUILD_SMAC_BENCHMARK "Enable the ROS 2 Nav2 Smac planner in planner_benchmark" OFF)
+option(CELERIS_BUILD_SMAC_BENCHMARK "Enable Nav2 Smac in the app and planner benchmark" OFF)
 
 add_executable(app main.cpp)
 add_library(celeris_runtime OBJECT)
@@ -412,17 +412,40 @@ if(CELERIS_BUILD_SMAC_BENCHMARK)
   find_package(rclcpp REQUIRED CONFIG)
   find_package(rclcpp_lifecycle REQUIRED CONFIG)
 
-  target_sources(planner_benchmark PRIVATE benchmarks/planner/smac_runner.cpp)
+  add_library(celeris_smac STATIC autopilot/smac_runner.cpp)
+  target_compile_features(celeris_smac PUBLIC cxx_std_20)
+  target_link_libraries(celeris_smac PUBLIC glm::glm)
   target_compile_definitions(planner_benchmark PRIVATE
-    CELERIS_HAS_SMAC_BENCHMARK=1
+    CELERIS_HAS_SMAC=1
     CELERIS_SMAC_VERSION="${nav2_smac_planner_VERSION}"
   )
-  ament_target_dependencies(planner_benchmark SYSTEM PUBLIC
+  set_property(SOURCE autopilot/terrain_path_demo.cpp APPEND PROPERTY
+    COMPILE_DEFINITIONS CELERIS_HAS_SMAC=1
+  )
+  ament_target_dependencies(celeris_smac SYSTEM PUBLIC
     nav2_smac_planner
     nav2_costmap_2d
     rclcpp
     rclcpp_lifecycle
   )
+  target_link_libraries(celeris_runtime INTERFACE celeris_smac)
+
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # A desktop launch needs to resolve dependencies of Nav2 itself, including OMPL.
+    # DT_RPATH applies to indirect dependencies as well as direct ones.
+    find_package(ompl CONFIG QUIET)
+    if(TARGET ompl::ompl)
+      set(celeris_ompl_runtime_path "$<TARGET_FILE_DIR:ompl::ompl>")
+    else()
+      set(celeris_ompl_runtime_path "${OMPL_LIBRARY_DIRS}")
+    endif()
+    foreach(target IN ITEMS app planner_benchmark)
+      target_link_options(${target} PRIVATE "LINKER:--disable-new-dtags")
+      if(ompl_FOUND)
+        set_property(TARGET ${target} APPEND PROPERTY BUILD_RPATH "${celeris_ompl_runtime_path}")
+      endif()
+    endforeach()
+  endif()
 endif()
 
 if(BUILD_TESTING)

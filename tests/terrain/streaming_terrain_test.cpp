@@ -11,6 +11,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -660,6 +661,66 @@ namespace {
         require(state.motion_trace.segments.size() == size, "Drew a stale or duplicate entry");
     }
 
+    void check_vehicle_bounds() {
+        VoxelGridFixture fixture(terrain_test::test_grid_desc(), terrain_test::host_memory);
+        auto& engine = fixture.engine();
+        auto& grid = fixture.grid();
+        Camera camera({0, 4, 0});
+        constexpr std::array pillars{terrain::Pillar{0, 1, 1}};
+        grid.update_flat_terrain(fixture.window(), camera, pillars);
+        OccupancyGrid3D occupancy(
+            engine.physical_device(), engine.device(), grid, fixture.compute()
+        );
+        const VehicleGeometry vehicle{.size = {2.0f, 2.75f, 4.0f}, .rear_axle_from_rear = 1.0f};
+        Footprint centerline(occupancy, vehicle, 5, 0, 0);
+        Footprint body(occupancy, vehicle, 5, 0, 0, Footprint::CollisionMode::vehicle_bounds);
+
+        const NonholonomicPos beside_pillar{.pos = {-1.25f, 0, 0.25f}};
+        require(centerline.is_passible(beside_pillar), "The axle line should clear the pillar");
+        require(!body.is_passible(beside_pillar), "The side of the body intersects the pillar");
+
+        const NonholonomicPos diagonal{
+            .pos = {-1.4f, 0, -1.6f},
+            .theta = std::numbers::pi_v<float> / 4.0f
+        };
+        require(centerline.is_passible(diagonal), "The diagonal centerline should clear the pillar");
+        require(!body.is_passible(diagonal), "A corner of the rotated body clips the pillar");
+
+        const NonholonomicPos clear{.pos = {-1.25f, 0, -0.25f}};
+        require(body.is_passible(clear), "A parallel pose with side clearance should pass");
+
+        const NonholonomicPos departure{.pos = {-6.5f, 0, 0.25f}};
+        const std::vector<NonholonomicPos> motion{
+            {.pos = {3.5f, 0, 0.25f}},
+            {.pos = {4.5f, 0, 0.25f}}
+        };
+        require(body.is_passible(departure), "The departure pose should clear the pillar");
+        require(body.is_passible(motion.front()), "The first sample should clear the pillar");
+        const auto swept = body.evaluate_path(motion, 1, 1, 2, false, true, &departure);
+        require(!swept.is_passible, "The swept body crosses the pillar before the first sample");
+        require(swept.checked_prefix().empty(), "The blocked segment precedes the first sample");
+
+        grid.update_flat_terrain(fixture.window(), camera, {});
+        occupancy.clear_cache();
+        require(body.is_passible(beside_pillar), "A new scene should not reuse the body mask");
+
+        struct VoxelWriteList {
+            glm::uvec4 header;
+            VoxelWriteGPU element;
+        };
+        constexpr unsigned visible = VOXEL_VISABILITY_FLAG_BIT;
+        const VoxelWriteList overhead{
+            {1, 0, 0, 0},
+            {{0, terrain_test::test_chunk_side, 0, 0}, VoxelDataGPU(1, visible, 0xFFFFFFFFu), 0, 0}
+        };
+        const glm::ivec3 below{0, terrain_test::test_chunk_side - 1, 0};
+        require(!occupancy.is_body_column_blocked(below, 2), "The upper chunk should start empty");
+        grid.local_voxel_write_list().upload_scalar(overhead);
+        grid.update(fixture.window(), camera);
+        require(!occupancy.is_body_column_blocked(below, 1), "The lower cell should stay empty");
+        require(occupancy.is_body_column_blocked(below, 2), "Body inflation must cross the Y seam");
+    }
+
     void check_rejected_motion_prefix() {
         VoxelGridFixture fixture(terrain_test::test_grid_desc());
         auto& engine = fixture.engine();
@@ -1206,7 +1267,9 @@ namespace {
 
     void check_flat_planner_presets() {
         using GoalAcceptance = planner_benchmark::PresetRunner::GoalAcceptance;
-        planner_benchmark::PresetRunner runner(GoalAcceptance::exact);
+        planner_benchmark::PresetRunner runner(
+            GoalAcceptance::exact, Footprint::CollisionMode::centerline
+        );
         std::string failures;
         for (const auto& group : planner_test_scene::groups()) {
             for (const auto& choice : group.scenes) {
@@ -1269,7 +1332,10 @@ namespace {
 
     void check_guide_comparison_corner() {
         using planner_test_scene::Preset;
-        planner_benchmark::PresetRunner runner;
+        using GoalAcceptance = planner_benchmark::PresetRunner::GoalAcceptance;
+        planner_benchmark::PresetRunner runner(
+            GoalAcceptance::tolerance, Footprint::CollisionMode::centerline
+        );
         const auto scene = planner_test_scene::make(Preset::guide_corner);
         const auto& choice = planner_test_scene::choice(Preset::guide_corner);
         runner.load(scene);
@@ -1308,8 +1374,12 @@ namespace {
     }
 }
 
-int main() {
+int main(int argc, char** argv) {
     try {
+        if (argc == 2 && std::string_view(argv[1]) == "--vehicle-bounds") {
+            check_vehicle_bounds();
+            return 0;
+        }
         check_streaming();
         check_world_space_radius();
         check_flat_terrain();
@@ -1317,6 +1387,7 @@ int main() {
         check_terrain_view_preserves_residency();
         check_slope_obstacles();
         check_gpu_guide_rejects_blocked_ascent();
+        check_vehicle_bounds();
         check_rejected_motion_prefix();
         check_expansion_trace();
         check_terrain_path_planning();

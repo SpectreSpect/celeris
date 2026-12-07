@@ -1106,7 +1106,6 @@ VoxelGrid::VoxelGridBuffers VoxelGrid::create_buffers(
     VkDeviceSize dirty_quad_count_size = sizeof(uint32_t) * m_params.count_active_chunks;
     VkDeviceSize emit_counters_size = sizeof(uint32_t) * m_params.count_active_chunks;
     VkDeviceSize read_chunk_output_size = sizeof(VoxelDataGPU) * vox_per_chunk();
-    VkDeviceSize read_and_inflate_chunk_output_size = read_chunk_output_size * 9u;
 
     VkDeviceSize chunk_mesh_alloc_local_size = sizeof(ChunkMeshAlloc) * m_params.count_active_chunks;
     VkDeviceSize vb_returned_nodes_list_size = sizeof(uint32_t) * (size_t)(1u + m_params.vb_allocator_params.count_nodes);
@@ -1508,8 +1507,8 @@ VoxelGrid::VoxelGridBuffers VoxelGrid::create_buffers(
         .read_and_inflate_chunk_output = VulkanBuffer(
             physical_device,
             device,
-            read_and_inflate_chunk_output_size,
-            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+            read_chunk_output_size,
+            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
             VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
         ),
@@ -1762,33 +1761,23 @@ bool VoxelGrid::check_footprint(glm::vec3 origin, glm::vec3 offsets, uint32_t ma
     return result != 0u;
 }
 
-std::vector<VoxelGridChunk> VoxelGrid::read_and_inflate_chunk(
+VoxelGridChunk VoxelGrid::read_and_inflate_chunk(
     glm::ivec3 chunk_pos,
-    uint32_t inflation_size)
+    uint32_t height_in_voxels)
 {
     LOG_METHOD();
 
     logger().check(
-        inflation_size <= std::min(m_params.chunk_size.x, m_params.chunk_size.z),
-        "Inflation size cannot exceed the chunk's X/Z dimensions"
+        height_in_voxels > 0 && height_in_voxels <= m_params.chunk_size.y,
+        "Body height must be at least one voxel and fit within one chunk"
     );
 
-    constexpr uint32_t output_chunk_count = 9u;
-    const size_t voxels_per_chunk = static_cast<size_t>(vox_per_chunk());
+    const uint32_t voxels_per_chunk = static_cast<uint32_t>(vox_per_chunk());
 
     std::lock_guard lock(m_compute_mutex);
 
     {
         auto scope = m_command_buffer.begin_scope();
-
-        m_buffers.read_and_inflate_chunk_output.fill(m_command_buffer, 0u);
-        m_buffers.read_and_inflate_chunk_output.memory_barrier(
-            m_command_buffer,
-            VK_PIPELINE_STAGE_TRANSFER_BIT,
-            VK_ACCESS_TRANSFER_WRITE_BIT,
-            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-            VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT
-        );
 
         PassInstance& pass = m_pass_instances.read_and_inflate_voxel_grid_chunk_pi;
         pass.set_storage_buffer(0, m_buffers.chunk_hash_table);
@@ -1800,17 +1789,13 @@ std::vector<VoxelGridChunk> VoxelGrid::read_and_inflate_chunk(
             .u_chunk_dim = glm::ivec4(m_params.chunk_size, 0),
             .chunk_pos = glm::ivec4(chunk_pos, 0),
             .u_chunk_hash_table_size = m_params.chunk_hash_table_size,
-            .u_voxels_per_chunk = static_cast<uint32_t>(voxels_per_chunk),
+            .u_voxels_per_chunk = voxels_per_chunk,
             .u_pack_offset = static_cast<uint32_t>(math_utils::OFFSET),
             .u_pack_bits = math_utils::BITS,
-            .inflation_size = inflation_size
+            .height_in_voxels = height_in_voxels
         });
 
-        const uint32_t groups_x = math_utils::div_up_u32(
-            output_chunk_count * static_cast<uint32_t>(voxels_per_chunk),
-            256u
-        );
-        m_command_buffer.dispatch(groups_x, 1, 1);
+        m_command_buffer.dispatch(math_utils::div_up_u32(voxels_per_chunk, 256u), 1, 1);
 
         m_buffers.read_and_inflate_chunk_output.memory_barrier(
             m_command_buffer,
@@ -1823,22 +1808,10 @@ std::vector<VoxelGridChunk> VoxelGrid::read_and_inflate_chunk(
 
     submit_compute_commands();
 
-    std::vector<VoxelDataGPU> output_voxels(output_chunk_count * voxels_per_chunk);
+    std::vector<VoxelDataGPU> output_voxels(voxels_per_chunk);
     m_buffers.read_and_inflate_chunk_output.read(output_voxels);
 
-    std::vector<VoxelGridChunk> chunks;
-    chunks.reserve(output_chunk_count);
-
-    for (uint32_t chunk_id = 0; chunk_id < output_chunk_count; ++chunk_id) {
-        auto begin = output_voxels.begin() + chunk_id * voxels_per_chunk;
-        auto end = begin + voxels_per_chunk;
-        chunks.emplace_back(
-            m_params.chunk_size,
-            std::vector<VoxelDataGPU>(begin, end)
-        );
-    }
-
-    return chunks;
+    return VoxelGridChunk(m_params.chunk_size, std::move(output_voxels));
 }
 
 glm::ivec3 VoxelGrid::chunk_pos_from_voxel_pos(glm::ivec3 voxel_pos) {

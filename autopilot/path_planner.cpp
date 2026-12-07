@@ -154,7 +154,8 @@ PathPlanner::PathPlanner(
             vehicle_geometry,
             desc.footprint_samples,
             desc.footprint_horizontal_inflation,
-            desc.footprint_vertical_inflation
+            desc.footprint_vertical_inflation,
+            desc.footprint_collision
         ),
         m_planner(
             m_occupancy_grid,
