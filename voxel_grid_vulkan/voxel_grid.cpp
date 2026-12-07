@@ -1028,6 +1028,7 @@ VoxelGrid::VoxelGridPassInstances VoxelGrid::create_pass_instances(VulkanDevice&
         .add_voxel_write_list_counters_together_pw = PassWriter(device, compute_pass_manager.add_voxel_write_list_counters_together_cp),
         .mark_write_chunks_to_generate_pi = PassInstance(compute_pass_manager.mark_write_chunks_to_generate_cp, dp),
         .initialize_chunks_pi = PassInstance(compute_pass_manager.initialize_chunks_cp, dp),
+        .generate_flat_chunks_pi = PassInstance(compute_pass_manager.generate_flat_chunks_cp, dp),
         .generate_perlin_chunks_pi = PassInstance(compute_pass_manager.generate_perlin_chunks_cp, dp),
         .finalize_generation_pi = PassInstance(compute_pass_manager.finalize_generation_cp, dp),
         .request_chunk_generation_pi = PassInstance(compute_pass_manager.request_chunk_generation_cp, dp),
@@ -1481,6 +1482,11 @@ VoxelGrid::VoxelGridBuffers VoxelGrid::create_buffers(
             VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
         ),
 
+        .terrain_pillars = VulkanBuffer::create_host_visible_storage_buffer(
+            physical_device,
+            device,
+            sizeof(glm::ivec4)
+        ),
         .terrain_noise_origins = VulkanBuffer::create_host_visible_storage_buffer(
             physical_device,
             device,

@@ -5,6 +5,7 @@
 
 #include <glm/vec3.hpp>
 
+#include "../autopilot/planner_test_scene.h"
 #include "../voxel_grid_vulkan/terrain/perlin_terrain.h"
 
 class TerrainPanel {
@@ -16,11 +17,17 @@ public:
         const char* status;
     };
 
+    struct SceneChange {
+        std::optional<planner_test_scene::Preset> preset;
+    };
+
     struct PlanningActions {
         bool set_start = false;
         bool set_goal = false;
         bool build_path = false;
         std::optional<uint32_t> search_speed;
+        std::optional<SceneChange> scene_change;
+        std::optional<int> pillar_height;
     };
 
     [[nodiscard]]
@@ -30,7 +37,8 @@ public:
     PlanningActions update(
         float elapsed_seconds,
         glm::dvec3 world_position,
-        const PlanningState& planning);
+        const PlanningState& planning,
+        std::optional<planner_test_scene::Preset> scene);
 
     void pause_animation();
 
@@ -39,6 +47,11 @@ private:
 
     void draw_slice_controls();
 
+    void draw_scene_controls(
+        std::optional<planner_test_scene::Preset> scene,
+        bool busy,
+        PlanningActions& actions);
+
     void draw_search_speed(PlanningActions& actions);
 
     terrain::Settings m_settings;
@@ -46,4 +59,5 @@ private:
     float m_slice_speed = default_slice_speed;
     bool m_limit_search_speed = false;
     int m_search_speed = 100;
+    int m_pillar_height = 8;
 };

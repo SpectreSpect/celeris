@@ -7,15 +7,17 @@
 #include <glm/glm.hpp>
 
 #include "path_planner.h"
+#include "planner_test_scene.h"
 #include "../voxel_grid_vulkan/terrain/perlin_terrain.h"
 
 class Camera;
 class TerrainRouteOverlay;
+class Window;
 
 /*
-    The scene supplies the terrain rendered by the grid and the camera after rebasing.
-    A successful build_path starts a worker that reads the grid. The caller keeps its
-    contents and origin fixed until poll_result clears busy().
+    Scene changes and pillar edits are applied before update_terrain. A successful
+    build_path starts a worker that reads the grid. Until poll_result clears busy(),
+    the caller may update only the grid's view.
 */
 class TerrainPathDemo {
 public:
@@ -27,7 +29,18 @@ public:
         TerrainRouteOverlay& overlay,
         const VehicleGeometry& vehicle);
 
-    void update_surface(const terrain::Settings& settings, const Camera& camera);
+    [[nodiscard]]
+    std::optional<planner_test_scene::Preset> test_scene() const noexcept;
+
+    void select_test_scene(std::optional<planner_test_scene::Preset> preset);
+
+    void place_pillar(const Camera& camera, int height);
+
+    void update_terrain(
+        Window& window,
+        Camera& camera,
+        const terrain::Settings& perlin,
+        std::optional<glm::dvec3> world_view);
 
     void set_start(const Camera& camera);
 
@@ -55,6 +68,11 @@ public:
     const std::string& status() const noexcept;
 
 private:
+    struct ActiveScene {
+        planner_test_scene::Preset preset;
+        planner_test_scene::Scene scene;
+    };
+
     struct Marker {
         NonholonomicPos pose;
         glm::dvec2 origin;
@@ -65,6 +83,10 @@ private:
         uint64_t previous_result_generation;
         glm::dvec2 origin;
     };
+
+    static Marker world_marker(const planner_test_scene::Pose& pose);
+
+    void update_surface(const terrain::Settings& settings, const Camera& camera);
 
     std::optional<Marker> camera_marker(const Camera& camera) const;
 
@@ -82,6 +104,7 @@ private:
     PathIntersectionDetector m_collision_detector;
     PathPlanner m_planner;
 
+    std::optional<ActiveScene> m_test_scene;
     terrain::Settings m_surface;
     glm::dvec2 m_render_origin{0.0};
     std::optional<Marker> m_start;

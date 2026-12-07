@@ -129,6 +129,14 @@ struct InitializeChunksPushConstants {
     glm::uvec4 chunk_size;
 };
 
+struct GenerateFlatChunksPushConstants {
+    glm::ivec4 chunk_size;
+    uint32_t pack_bits;
+    uint32_t pillar_count;
+};
+
+static_assert(offsetof(GenerateFlatChunksPushConstants, pillar_count) == 20);
+
 struct GeneratePerlinChunksPushConstants {
     glm::ivec4 chunk_size;
     glm::vec4 voxel_size;

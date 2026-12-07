@@ -289,7 +289,10 @@ void PathPlanner::plan_path(
         .nonholonomic_astar_time_ms = m_planner.nonholonomic_astar_time_ms(),
         .is_solid_time_ms = m_planner.is_solid_time_ms(),
         .is_solid_count = m_planner.is_solid_count(),
-        .request_id = request_id
+        .request_id = request_id,
+        .error = state.termination == SearchTermination::error ? "Failed to reconstruct path" : "",
+        .termination = state.termination,
+        .expanded_states = state.counter
     });
 }
 
@@ -308,6 +311,15 @@ void PathPlanner::publish_result(PathPlannerResult result) {
     if (m_publish_search_progress) {
         m_search_progress.finished = true;
     }
+}
+
+void PathPlanner::publish_error(uint64_t request_id, const char* message) {
+    publish_result({
+        .request_id = request_id,
+        .error = message,
+        .termination = SearchTermination::error,
+        .expanded_states = m_planner.state().counter
+    });
 }
 
 PathPlanner::PathPlannerResult PathPlanner::request_result_snapshot() const {
@@ -459,9 +471,9 @@ void PathPlanner::planner_loop(VulkanSubmitContext submit_context) {
         try {
             plan_path(submit_context, start_pos, goal_pos, request_id);
         } catch (const std::exception& error) {
-            publish_result({.request_id = request_id, .error = error.what()});
+            publish_error(request_id, error.what());
         } catch (...) {
-            publish_result({.request_id = request_id, .error = "Unknown path planning error"});
+            publish_error(request_id, "Unknown path planning error");
         }
         m_is_planning = false;
     }

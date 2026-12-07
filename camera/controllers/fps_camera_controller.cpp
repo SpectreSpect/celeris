@@ -19,9 +19,15 @@ namespace {
 }
 
 FPSCameraController::FPSCameraController(Camera& camera) : m_camera(camera) {
-    const glm::vec3 front = glm::normalize(camera.front);
+    look_in_direction(camera.front);
+}
+
+void FPSCameraController::look_in_direction(glm::vec3 direction) {
+    const glm::vec3 front = glm::normalize(direction);
+    m_camera.front = front;
     yaw = glm::degrees(std::atan2(front.z, front.x));
     pitch = glm::degrees(std::asin(std::clamp(front.y, -1.0f, 1.0f)));
+    first_mouse = true;
 }
 
 void FPSCameraController::update_keyboard(Window& window, float delta_time) {

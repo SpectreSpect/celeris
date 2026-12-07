@@ -69,6 +69,12 @@ ComputePassManager::ComputePassManager(VulkanDevice& device, ShaderManager& shad
             3,
             sizeof(InitializeChunksPushConstants)
         )),
+        generate_flat_chunks_cp(create_storage_compute_pass(
+            device,
+            shader_manager.generate_flat_chunks_cs,
+            4,
+            sizeof(GenerateFlatChunksPushConstants)
+        )),
         generate_perlin_chunks_cp(create_storage_compute_pass(
             device,
             shader_manager.generate_perlin_chunks_cs,

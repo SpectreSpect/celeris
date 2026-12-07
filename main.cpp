@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <cstdint>
+#include <optional>
 
+#include "autopilot/planner_test_scene.h"
 #include "autopilot/terrain_path_demo.h"
 #include "autopilot/terrain_route_overlay.h"
 #include "camera/controllers/fps_camera_controller.h"
@@ -23,11 +25,14 @@
 namespace {
     constexpr int chunk_side = 16;
     constexpr int chunk_capacity = 2048;
+    constexpr float view_radius_in_chunks = 7.0f;
+    constexpr glm::dvec3 test_scene_view(0.0, 30.0, 10.0);
 
     VoxelGrid::VoxelGridDesc terrain_grid_desc() {
+        constexpr float voxel_size = planner_test_scene::voxel_size;
         return {
             .chunk_size = glm::ivec3(chunk_side),
-            .voxel_size = glm::vec3(1.0f),
+            .voxel_size = glm::vec3(voxel_size),
             .count_active_chunks = chunk_capacity,
             .max_quads = 1048576,
             .chunk_hash_table_size_factor = 2.0f,
@@ -38,11 +43,28 @@ namespace {
             .mean_count_quads_in_chunk = 256,
             .allocation_retry_list_size = chunk_capacity,
             .buddy_allocator_nodes_factor = 2.0f,
-            .render_distance = 112.0f,
+            .render_distance = view_radius_in_chunks * chunk_side * voxel_size,
             .generation_distance = 0,
             .max_write_count = 256,
             .inflation_size = 0
         };
+    }
+
+    void apply_path_actions(
+        const TerrainPanel::PlanningActions& actions,
+        const Camera& camera,
+        TerrainPathDemo& planning,
+        TerrainPanel& panel)
+    {
+        if (actions.set_start) {
+            planning.set_start(camera);
+        }
+        if (actions.set_goal) {
+            planning.set_goal(camera);
+        }
+        if (actions.build_path && planning.build_path(camera)) {
+            panel.pause_animation();
+        }
     }
 
     void record_frame(
@@ -158,7 +180,8 @@ int main() {
         const auto actions = panel.update(
             elapsed,
             grid.terrain_world_position(camera),
-            {planning.has_start(), planning.has_goal(), planning.busy(), planning.status().c_str()}
+            {planning.has_start(), planning.has_goal(), planning.busy(), planning.status().c_str()},
+            planning.test_scene()
         );
         if (actions.search_speed) {
             planning.set_search_speed(*actions.search_speed);
@@ -168,16 +191,20 @@ int main() {
         if (planning.busy()) {
             grid.update_terrain_view(window, camera);
         } else {
-            grid.update_terrain(window, camera, panel.settings());
-            planning.update_surface(panel.settings(), camera);
-            if (actions.set_start) {
-                planning.set_start(camera);
+            std::optional<glm::dvec3> world_view;
+            if (actions.scene_change) {
+                planning.select_test_scene(actions.scene_change->preset);
+                if (actions.scene_change->preset) {
+                    world_view = test_scene_view;
+                    flight.look_in_direction(-glm::vec3(test_scene_view));
+                }
+            } else if (actions.pillar_height) {
+                planning.place_pillar(camera, *actions.pillar_height);
             }
-            if (actions.set_goal) {
-                planning.set_goal(camera);
-            }
-            if (actions.build_path && planning.build_path(camera)) {
-                panel.pause_animation();
+
+            planning.update_terrain(window, camera, panel.settings(), world_view);
+            if (!actions.scene_change) {
+                apply_path_actions(actions, camera, planning, panel);
             }
         }
         frames.update_camera(engine.current_frame(), window, camera);

@@ -29,8 +29,10 @@ layout(push_constant) uniform Parameters {
     uint show_slope_obstacles;
 };
 
+#include "chunk_pool/terrain_columns.inc"
+
 void generate_column(
-    uint first_voxel,
+    uint chunk_id,
     ivec2 local_xz,
     int world_y,
     NoiseOrigin noise)
@@ -49,30 +51,24 @@ void generate_column(
         max_drivable_slope
     );
     VoxelData solid = VoxelData(pack_voxel_type_flags(1u, VOXEL_VISABILITY_FLAG_BIT), column.base_color);
-    VoxelData air = VoxelData(pack_voxel_type_flags(0u, VOXEL_EASY_OVERWRITE_FLAG_BIT), 0u);
-
-    uint column_start = first_voxel + uint(local_xz.x + local_xz.y * chunk_size.x * chunk_size.y);
-    uint index = column_start;
-    for (int y = 0; y < chunk_size.y; ++y) {
-        voxels[index] = world_y + y <= column.height ? solid : air;
-        index += uint(chunk_size.x);
+    VoxelData surface = solid;
+    if (column.slope_obstacle) {
+        surface.type_flags |= VOXEL_CURVATURE_LIMIT_EXCEEDED_BIT << VOXEL_TYPE_BITS;
+        surface.color = terrain_surface_color(column, show_slope_obstacles != 0u);
     }
-
-    // Keep an unloaded upper neighbour from exposing a horizontal cut through solid terrain.
-    if (world_y + chunk_size.y - 1 < column.height) {
-        uint last_voxel = index - uint(chunk_size.x);
-        voxels[last_voxel].type_flags |= VOXEL_TERRAIN_CONTINUES_ABOVE_BIT << VOXEL_TYPE_BITS;
-    } else if (world_y <= column.height && column.slope_obstacle) {
-        uint surface = column_start + uint((column.height - world_y) * chunk_size.x);
-        voxels[surface].type_flags |= VOXEL_CURVATURE_LIMIT_EXCEEDED_BIT << VOXEL_TYPE_BITS;
-        voxels[surface].color = terrain_surface_color(column, show_slope_obstacles != 0u);
-    }
+    write_terrain_column(
+        terrain_column_start(chunk_id, local_xz),
+        world_y,
+        column.height,
+        solid,
+        solid,
+        surface
+    );
 }
 
 void main() {
     uint id = generation_chunk_id();
-    uvec2 key = uvec2(meta[id].key_lo, meta[id].key_hi);
-    ivec3 position = unpack_key_to_coord(key, 1u << (pack_bits - 1u), pack_bits);
+    ivec3 position = terrain_chunk_position(id);
     ivec2 offset = position.xz - first_column;
     NoiseOrigin x = noise_origins[offset.x];
     NoiseOrigin z = noise_origins[offset.y];
@@ -81,10 +77,9 @@ void main() {
         vec2(x.fraction.x, z.fraction.y)
     );
 
-    uint first_voxel = id * uint(chunk_size.x * chunk_size.y * chunk_size.z);
     int column_count = chunk_size.x * chunk_size.z;
     for (int i = int(gl_LocalInvocationIndex); i < column_count; i += int(gl_WorkGroupSize.x)) {
         ivec2 local_xz = ivec2(i % chunk_size.x, i / chunk_size.x);
-        generate_column(first_voxel, local_xz, position.y * chunk_size.y, noise);
+        generate_column(id, local_xz, position.y * chunk_size.y, noise);
     }
 }

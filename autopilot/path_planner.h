@@ -55,6 +55,9 @@ public:
         uint64_t generation = 0;
         uint64_t request_id = 0;
         std::string error;
+        SearchTermination termination = SearchTermination::not_finished;
+        // States whose motion primitives were expanded. A direct shot from the start counts zero.
+        uint64_t expanded_states = 0;
     };
 
     struct SearchProgress {
@@ -187,5 +190,8 @@ private:
     bool is_latest_search(uint64_t request_id) const noexcept;
 
     void publish_result(PathPlannerResult result);
+
+    void publish_error(uint64_t request_id, const char* message);
+
     std::vector<glm::vec3> current_path_points() const;
 };

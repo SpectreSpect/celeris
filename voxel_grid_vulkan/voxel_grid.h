@@ -3,6 +3,8 @@
 #include <vector>
 #include <cstdint>
 #include <optional>
+#include <span>
+#include <variant>
 #include <stdexcept>
 #include <functional>
 #include <glm/glm.hpp>
@@ -19,6 +21,7 @@
 #include "voxel_grid_structures.h"
 #include "generation/chunk_generation_stage.h"
 #include "terrain/perlin_terrain.h"
+#include "terrain/flat_terrain.h"
 #include "terrain/chunk_render_sphere.h"
 #include "shader_helper/shader_helper.h"
 
@@ -192,6 +195,7 @@ public:
         VulkanBuffer chunk_mesh_alloc_local;
 
         VulkanBuffer build_indirect_cmds_uniform;
+        VulkanBuffer terrain_pillars;
         VulkanBuffer terrain_noise_origins;
         VulkanBuffer read_chunk_output;
         VulkanBuffer check_footprint_result;
@@ -271,6 +275,18 @@ public:
         Camera& camera,
         const terrain::Settings& settings);
 
+    /*
+        Stream a road whose upper face lies at Y = 0. Pillars use absolute voxel
+        indices and nonnegative heights. Overlapping pillars form their union.
+        The input is borrowed for this call. An optional absolute camera position
+        places the view in the same world as the pillars, keeping its orientation.
+    */
+    void update_flat_terrain(
+        Window& window,
+        Camera& camera,
+        std::span<const terrain::Pillar> pillars,
+        std::optional<glm::dvec3> world_view = std::nullopt);
+
     // Rebuild draw commands for the camera in the current origin without changing residency.
     void update_terrain_view(const Window& window, const Camera& camera);
 
@@ -321,6 +337,7 @@ public:
         PassWriter add_voxel_write_list_counters_together_pw;
         PassInstance mark_write_chunks_to_generate_pi;
         PassInstance initialize_chunks_pi;
+        PassInstance generate_flat_chunks_pi;
         PassInstance generate_perlin_chunks_pi;
         PassInstance finalize_generation_pi;
         PassInstance request_chunk_generation_pi;
@@ -365,8 +382,10 @@ private:
     ChunkGenerationPipeline m_generation;
     bool m_regeneration_requested = false;
     std::optional<terrain::ChunkRenderSphere> m_terrain_region;
-    terrain::Settings m_terrain_settings;
+    using Pillars = std::vector<terrain::Pillar>;
+    std::variant<terrain::Settings, Pillars> m_terrain_source;
     bool m_terrain_noise_origins_valid = false;
+    std::optional<std::uint32_t> m_uploaded_pillar_count;
     glm::mat4 m_terrain_view_projection{0.0f};
     glm::dvec2 m_terrain_origin_chunks{0.0};
 
@@ -380,7 +399,13 @@ private:
     TerrainUpdate prepare_terrain_update(
         const Camera& camera,
         float aspect,
-        const terrain::Settings& settings) const;
+        bool source_changed,
+        std::optional<glm::dvec3> world_view = std::nullopt) const;
+
+    void submit_terrain_update(
+        Camera& camera,
+        const TerrainUpdate& update,
+        ChunkGenerationStage& initializer);
 
     void select_terrain_chunks(VulkanCommandBuffer& commands, const TerrainUpdate& update);
 

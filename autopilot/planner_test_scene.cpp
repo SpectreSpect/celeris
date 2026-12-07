@@ -1,0 +1,226 @@
+#include "planner_test_scene.h"
+
+#include <algorithm>
+#include <array>
+#include <numbers>
+#include <span>
+#include <stdexcept>
+#include <tuple>
+
+namespace planner_test_scene {
+    namespace {
+        constexpr std::array basics{
+            Choice{Preset::open_area, "Open area", "Check the straight route on clear ground."},
+            Choice{Preset::wall_detour, "Wall detour", "Compare with the open-area route."},
+            Choice{Preset::staggered_gates, "Staggered gates", "Follow two offset openings."}
+        };
+
+        constexpr std::array parking{
+            Choice{Preset::garage_forward, "Drive into garage", "Line up and enter nose first."},
+            Choice{Preset::garage_reverse, "Back into garage", "Back in and finish facing the exit."},
+            Choice{Preset::parallel_parking, "Parallel parking", "Back between two parked vehicles."}
+        };
+
+        constexpr std::array maneuvers{
+            Choice{Preset::reverse_bay, "Reverse out of bay", "Back out of a narrow dead end."},
+            Choice{Preset::three_point_turn, "Confined U-turn", "Reverse heading in a narrow yard."}
+        };
+
+        constexpr std::array checks{
+            Choice{Preset::narrow_passage, "Narrow passage", "Line up for a long, narrow opening."},
+            Choice{Preset::sealed_goal, "Sealed goal", "The goal is cut off. Expect no route."}
+        };
+
+        constexpr std::array catalog{
+            Group{"Basics", basics},
+            Group{"Parking", parking},
+            Group{"Tight maneuvers", maneuvers},
+            Group{"Planner checks", checks}
+        };
+
+        // Half-open footprints in metres. Convert each edge once to an exact voxel boundary.
+        consteval int grid_edge(float metres) {
+            const int index = static_cast<int>(metres / voxel_size);
+            if (index * voxel_size != metres) {
+                throw std::invalid_argument("Wall edge must lie on the voxel grid");
+            }
+            return index;
+        }
+
+        struct Wall {
+            int min_x;
+            int min_z;
+            int max_x;
+            int max_z;
+
+            consteval Wall(float x0, float z0, float x1, float z1)
+                :   min_x(grid_edge(x0)),
+                    min_z(grid_edge(z0)),
+                    max_x(grid_edge(x1)),
+                    max_z(grid_edge(z1))
+            {}
+        };
+
+        constexpr std::array detour_walls{Wall{-1, -8, 0, 4}};
+
+        constexpr std::array gate_walls{
+            Wall{-27, -14, 28, -13},
+            Wall{-27, 13, 28, 14},
+            Wall{-27, -13, -26, 13},
+            Wall{27, -13, 28, 13},
+            Wall{-8, -13, -7, -9},
+            Wall{-8, -1, -7, 13},
+            Wall{7, -13, 8, 1},
+            Wall{7, 9, 8, 13}
+        };
+
+        constexpr std::array bay_walls{
+            Wall{-3, -5, -2, 11},
+            Wall{2, -5, 3, 11},
+            Wall{-3, 11, 3, 12}
+        };
+
+        constexpr std::array garage_walls{
+            Wall{-4, 0, -3, 12},
+            Wall{3, 0, 4, 12},
+            Wall{-3, 11, 3, 12}
+        };
+
+        constexpr std::array parking_walls{
+            Wall{-20, -3, 20, -2},
+            Wall{-12, -2, -4.5f, 1.5f},
+            Wall{8.5f, -2, 15, 1.5f}
+        };
+
+        // The enclosed width is 12.5 m. The standard van's turning diameter is 12.54 m.
+        constexpr std::array turning_walls{
+            Wall{-14, -7.5f, 14, -6.5f},
+            Wall{-14, 6, 14, 7},
+            Wall{-14, -6.5f, -13, 6},
+            Wall{13, -6.5f, 14, 6}
+        };
+
+        constexpr std::array passage_walls{
+            Wall{-7, -8, 8, -2.5f},
+            Wall{-7, 2.5f, 8, 8}
+        };
+
+        constexpr std::array chamber_walls{
+            Wall{-13, -5, 14, -4},
+            Wall{-13, 4, 14, 5},
+            Wall{-13, -4, -12, 4},
+            Wall{13, -4, 14, 4},
+            Wall{-1, -4, 0, 4}
+        };
+
+        struct Layout {
+            Pose start;
+            Pose goal;
+            std::span<const Wall> walls;
+        };
+
+        Layout layout(Preset preset) {
+            constexpr Pose start{{-14.75, 0.25}, 0.0f};
+            constexpr Pose goal{{15.25, 0.25}, 0.0f};
+            constexpr float gate_heading = -std::numbers::pi_v<float> / 12;
+            constexpr float bay_heading = std::numbers::pi_v<float> / 2;
+
+            switch (preset) {
+                case Preset::open_area:
+                    return {start, goal, {}};
+                case Preset::wall_detour:
+                    return {start, goal, detour_walls};
+                case Preset::staggered_gates:
+                    return {
+                        {{-20.75, 0.25}, gate_heading},
+                        {{20.25, 0.25}, gate_heading},
+                        gate_walls
+                    };
+                case Preset::reverse_bay:
+                    return {
+                        {{0.25, 4.25}, bay_heading},
+                        {{0.25, -13.75}, bay_heading},
+                        bay_walls
+                    };
+                case Preset::garage_forward:
+                    return {
+                        {{-5.75, -12.75}, std::numbers::pi_v<float> / 3},
+                        {{0.25, 4.25}, bay_heading},
+                        garage_walls
+                    };
+                case Preset::garage_reverse:
+                    return {
+                        {{6.25, -10.75}, -bay_heading / 2},
+                        {{0.25, 8.25}, -bay_heading},
+                        garage_walls
+                    };
+                case Preset::parallel_parking:
+                    return {
+                        {{18.25, 2.75}, 0.0f},
+                        {{0.25, 0.25}, 0.0f},
+                        parking_walls
+                    };
+                case Preset::three_point_turn:
+                    return {
+                        {{-1.75, -4.25}, 0.0f},
+                        {{-1.75, -0.25}, std::numbers::pi_v<float>},
+                        turning_walls
+                    };
+                case Preset::narrow_passage:
+                    return {
+                        {{-15.75, -1.25}, 0.0f},
+                        {{15.75, 1.25}, 0.0f},
+                        passage_walls
+                    };
+                case Preset::sealed_goal:
+                    return {
+                        {{-6.75, 0.25}, 0.0f},
+                        {{6.25, 0.25}, 0.0f},
+                        chamber_walls
+                    };
+            }
+            throw std::invalid_argument("Unknown planner test scene");
+        }
+
+        auto column_key(const terrain::Pillar& pillar) {
+            return std::tie(pillar.z, pillar.x);
+        }
+
+        std::vector<terrain::Pillar> make_pillars(std::span<const Wall> walls) {
+            constexpr int height = grid_edge(3.0f);
+            std::vector<terrain::Pillar> pillars;
+            for (const Wall& wall : walls) {
+                for (int z = wall.min_z; z < wall.max_z; ++z) {
+                    for (int x = wall.min_x; x < wall.max_x; ++x) {
+                        pillars.push_back({x, z, height});
+                    }
+                }
+            }
+
+            std::ranges::sort(pillars, {}, column_key);
+            const auto duplicates = std::ranges::unique(pillars);
+            pillars.erase(duplicates.begin(), duplicates.end());
+            return pillars;
+        }
+    }
+
+    std::span<const Group> groups() {
+        return catalog;
+    }
+
+    const Choice& choice(Preset preset) {
+        for (const Group& group : catalog) {
+            for (const Choice& item : group.scenes) {
+                if (item.preset == preset) {
+                    return item;
+                }
+            }
+        }
+        throw std::invalid_argument("Unknown planner test scene");
+    }
+
+    Scene make(Preset preset) {
+        const auto definition = layout(preset);
+        return {definition.start, definition.goal, make_pillars(definition.walls)};
+    }
+}

@@ -659,15 +659,15 @@ void NonholonomicAStar::initialize(
     m_plain_astar_time = AvgTimer();
     m_initialize_time.start();
 
-    m_grid->clear_cache();
-
     m_state = NonholonomicAStarState();
+    m_grid->clear_cache();
     m_selected_trace.clear();
     m_state.reeds_shepp_shot_requested = m_params.force_reeds_shepp_shot;
 
     if (m_params.require_exact_goal && (!ground_endpoint(start_pos) || !ground_endpoint(end_pos))) {
-        if (observer) {
-            observer->reference_path_ready({});
+        m_state.termination = SearchTermination::invalid_endpoints;
+        if (observer && !observer->reference_path_ready({})) {
+            m_state.termination = SearchTermination::cancelled;
         }
         m_initialize_time.end();
         return;
@@ -685,6 +685,7 @@ void NonholonomicAStar::initialize(
     m_plain_astar_time.end();
 
     if (observer && !observer->reference_path_ready(m_state.plain_astar_path.path)) {
+        m_state.termination = SearchTermination::cancelled;
         m_initialize_time.end();
         return;
     }
@@ -692,8 +693,9 @@ void NonholonomicAStar::initialize(
     // logger().log() << std::to_string(m_state.plain_astar_path.path.size()) << "\n";
 
     if (m_state.plain_astar_path.path.empty() && !m_params.require_exact_goal) {
+        m_state.termination = SearchTermination::no_reference;
         m_initialize_time.end();
-        return; 
+        return;
     }
     
     if (m_state.plain_astar_path.reached_precipice) {
@@ -958,7 +960,9 @@ bool NonholonomicAStar::find_nonholomic_path_step() {
     LOG_METHOD();
 
     if (m_state.pq.empty()) {
-        // logger().log("1. Priotirty queue is empty");
+        if (m_state.termination == SearchTermination::not_finished) {
+            m_state.termination = SearchTermination::frontier_exhausted;
+        }
         return true;
     }
 
@@ -972,6 +976,7 @@ bool NonholonomicAStar::find_nonholomic_path_step() {
     }
 
     if (m_state.counter >= m_params.iteration_limit) {
+        m_state.termination = SearchTermination::expansion_limit;
         return true;
     }
 
@@ -1005,6 +1010,9 @@ bool NonholonomicAStar::find_nonholomic_path_step() {
     const bool accept_near_goal = near_goal && !m_params.require_exact_goal;
     if (accept_near_goal) {
         m_state.path = reconstruct_path(m_state.closed_heap, cur_cell.pos);
+        m_state.termination = m_state.path.empty()
+            ? SearchTermination::error
+            : SearchTermination::found;
         if (!m_params.use_reed_shepps_fallback) {
             return true;
         }
@@ -1021,6 +1029,7 @@ bool NonholonomicAStar::find_nonholomic_path_step() {
             previous = cur_cell.came_from;
         }
         if (try_finish_with_reeds_shepp(cur_cell.pos, m_state.end_pos, previous)) {
+            m_state.termination = SearchTermination::found;
             return true;
         }
         if (accept_near_goal) {
@@ -1088,6 +1097,7 @@ bool NonholonomicAStar::find_nonholomic_path(SearchObserver* observer) {
 
     m_nonholonomic_astar_time.start();
     if (observer && !observer->continue_search(0, m_state.motion_trace, false)) {
+        m_state.termination = SearchTermination::cancelled;
         m_nonholonomic_astar_time.end();
         return false;
     }
@@ -1096,6 +1106,7 @@ bool NonholonomicAStar::find_nonholomic_path(SearchObserver* observer) {
         const bool finished = find_nonholomic_path_step();
         if ((finished || m_state.counter != previous_count) && observer &&
             !observer->continue_search(m_state.counter, m_state.motion_trace, finished)) {
+            m_state.termination = SearchTermination::cancelled;
             m_nonholonomic_astar_time.end();
             return false;
         }

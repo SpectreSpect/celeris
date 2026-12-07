@@ -9,11 +9,14 @@
 #include <set>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <thread>
 #include <utility>
 #include <vector>
 
 #include "autopilot/path_planner.h"
+#include "autopilot/planner_test_scene.h"
+#include "benchmarks/planner/preset_runner.h"
 #include "camera/camera.h"
 #include "math_utils.h"
 #include "voxel_grid_fixture.h"
@@ -417,6 +420,79 @@ namespace {
         scene.checked_slots();
     }
 
+    VoxelDataGPU flat_world_voxel(
+        VoxelGrid& grid,
+        const Camera& camera,
+        const terrain::Pillar& column,
+        int y)
+    {
+        const auto origin = grid.terrain_world_position(camera) - glm::dvec3(camera.position);
+        const auto size = grid.params().voxel_size;
+        const glm::ivec3 position{
+            static_cast<int>(column.x - std::llround(origin.x / size.x)),
+            y,
+            static_cast<int>(column.z - std::llround(origin.z / size.z))
+        };
+        const auto chunk = grid.read_chunk(grid.chunk_pos_from_voxel_pos(position));
+        return chunk.voxel(grid.pos_in_chunk_from_global_voxel_pos(position));
+    }
+
+    void check_flat_pillar(VoxelGrid& grid, const Camera& camera, const terrain::Pillar& pillar) {
+        const auto floor = flat_world_voxel(grid, camera, pillar, -1);
+        require(floor.is_solid() && !floor.exceeds_curvature_limit(), "Walkable floor is absent");
+        require(floor.color == 0x12161BFFu, "Flat floor is not the expected asphalt");
+
+        for (int y = 0; y < pillar.height; ++y) {
+            const auto part = flat_world_voxel(grid, camera, pillar, y);
+            require(part.is_solid() && part.exceeds_curvature_limit(), "Pillar is not a blocker");
+            require(part.color == 0xFFFFFFFFu, "Pillar is not white");
+        }
+        const auto air = flat_world_voxel(grid, camera, pillar, pillar.height);
+        require(!air.is_solid() && !air.exceeds_curvature_limit(), "Pillar extends past its height");
+    }
+
+    void check_flat_terrain() {
+        auto desc = terrain_test::test_grid_desc();
+        desc.voxel_size = glm::vec3(0.5f);
+        desc.render_distance = 14.0f;
+        VoxelGridFixture fixture(desc, terrain_test::host_memory);
+        auto& grid = fixture.grid();
+        const glm::dvec3 near_view(0.25, 1.5, 8.25);
+        Camera camera{glm::vec3(near_view)};
+        const terrain::Pillar removed{-1, 15, 3};
+        const terrain::Pillar small{0, 16, 1};
+        const terrain::Pillar tall{small.x, small.z, 4};
+        const terrain::Pillar far{2'097'153, -1'048'575, 2};
+        const std::array initial{removed, small, far};
+        grid.update_flat_terrain(fixture.window(), camera, initial);
+        check_flat_pillar(grid, camera, removed);
+        check_flat_pillar(grid, camera, small);
+        check_flat_pillar(grid, camera, {1, 16, 0});
+
+        const auto resident_slots = read_resident_slots(grid);
+        const std::array changed{tall, far};
+        grid.update_flat_terrain(fixture.window(), camera, changed);
+        require(read_resident_slots(grid) == resident_slots, "Pillar edit replaced resident slots");
+        check_flat_pillar(grid, camera, {removed.x, removed.z, 0});
+        check_flat_pillar(grid, camera, tall);
+
+        const glm::dvec3 far_view((far.x + 0.5) * 0.5, near_view.y, (far.z + 0.5) * 0.5);
+        grid.update_flat_terrain(fixture.window(), camera, changed, far_view);
+        require(grid.terrain_world_position(camera) == far_view, "Lost absolute flat world position");
+        require(glm::length(camera.position) < 20.0f, "Flat world did not rebase");
+        check_flat_pillar(grid, camera, far);
+
+        grid.update_flat_terrain(fixture.window(), camera, changed, near_view);
+        check_flat_pillar(grid, camera, tall);
+        check_flat_pillar(grid, camera, {removed.x, removed.z, 0});
+
+        grid.update_terrain(fixture.window(), camera, {.amplitude = 0, .projection = 1});
+        const auto previous_pillar = flat_world_voxel(grid, camera, tall, 0);
+        require(!previous_pillar.is_solid(), "Pillar persisted after switching to Perlin");
+        grid.update_flat_terrain(fixture.window(), camera, changed);
+        check_flat_pillar(grid, camera, tall);
+    }
+
     void check_terrain_view_preserves_residency() {
         VoxelGridFixture fixture(terrain_test::test_grid_desc(), terrain_test::host_memory);
         auto& grid = fixture.grid();
@@ -764,6 +840,8 @@ namespace {
         const auto extra = planner.take_search_progress(id);
         require(extra.segments.empty() && !extra.reference_path, "Replayed already consumed work");
         auto result = read_result(planner, id);
+        require(result.expanded_states == live.expansions, "Final expansion count disagrees");
+        require(result.termination == SearchTermination::found, "Missing successful termination");
         check_final_trace(live, result);
         return result;
     }
@@ -823,18 +901,202 @@ namespace {
             "Canceled search published a completed plan"
         );
     }
+
+    NonholonomicPos scenario_pose(const planner_test_scene::Pose& pose) {
+        return {
+            .pos = {static_cast<float>(pose.position.x), 0.0f, static_cast<float>(pose.position.y)},
+            .theta = pose.heading
+        };
+    }
+
+    struct RouteMotion {
+        int switches = 0;
+        int last_direction = 0;
+        bool used_reverse = false;
+
+        void add_run(int direction, float distance) {
+            if (distance < 0.25f) {
+                return;
+            }
+            if (last_direction != 0 && last_direction != direction) {
+                ++switches;
+            }
+            last_direction = direction;
+            used_reverse |= direction < 0;
+        }
+    };
+
+    RouteMotion measure_motion(std::span<const NonholonomicPos> route) {
+        RouteMotion motion;
+        int run_direction = 0;
+        float run_distance = 0.0f;
+        for (std::size_t i = 1; i < route.size(); ++i) {
+            const auto displacement = route[i].pos - route[i - 1].pos;
+            const auto distance = std::hypot(displacement.x, displacement.z);
+            if (distance <= 1e-4f) {
+                continue;
+            }
+            const int direction = route[i].dir < 0 ? -1 : 1;
+            if (run_direction != direction) {
+                motion.add_run(run_direction, run_distance);
+                run_direction = direction;
+                run_distance = 0.0f;
+            }
+            run_distance += distance;
+        }
+        motion.add_run(run_direction, run_distance);
+        return motion;
+    }
+
+    void require_preset(bool condition, const char* message, const char* name) {
+        if (!condition) {
+            throw std::runtime_error(std::string(name) + ": " + message);
+        }
+    }
+
+    void check_sampled_body_clearance(
+        std::span<const NonholonomicPos> route,
+        std::span<const terrain::Pillar> obstacles,
+        const VehicleGeometry& vehicle,
+        const char* name)
+    {
+        constexpr double voxel_size = planner_test_scene::voxel_size;
+        constexpr double voxel_half = voxel_size / 2.0;
+        const double half_length = vehicle.size.z / 2.0;
+        const double half_width = vehicle.size.x / 2.0;
+        for (const auto& pose : route) {
+            const glm::dvec2 along(std::cos(pose.theta), std::sin(pose.theta));
+            const glm::dvec2 across(-along.y, along.x);
+            const glm::dvec2 axle(pose.pos.x, pose.pos.z);
+            const auto center = axle + (half_length - vehicle.rear_axle_from_rear) * along;
+            const auto world_half = glm::abs(along) * half_length + glm::abs(across) * half_width;
+            const double projected_voxel_half = voxel_half * (std::abs(along.x) + std::abs(along.y));
+            for (const auto& pillar : obstacles) {
+                const glm::dvec2 voxel_center(pillar.x + 0.5, pillar.z + 0.5);
+                const auto offset = voxel_center * voxel_size - center;
+
+                // Separating axes of the two rectangles in the XZ plane.
+                const bool overlap =
+                    glm::all(glm::lessThan(glm::abs(offset), world_half + voxel_half)) &&
+                    std::abs(glm::dot(offset, along)) < half_length + projected_voxel_half &&
+                    std::abs(glm::dot(offset, across)) < half_width + projected_voxel_half;
+                if (overlap) {
+                    throw std::runtime_error(
+                        std::string(name) + ": Sampled body overlaps pillar (" +
+                        std::to_string(pillar.x) + ", " + std::to_string(pillar.z) +
+                        ") at rear axle (" + std::to_string(axle.x) + ", " +
+                        std::to_string(axle.y) + "), yaw " + std::to_string(pose.theta)
+                    );
+                }
+            }
+        }
+    }
+
+    void check_preset_route(
+        const planner_test_scene::Choice& choice,
+        const planner_test_scene::Scene& scene,
+        const PathPlanner::PathPlannerResult& result,
+        const VehicleGeometry& vehicle)
+    {
+        if (!result.error.empty()) {
+            throw std::runtime_error(std::string(choice.name) + ": " + result.error);
+        }
+        using planner_test_scene::Preset;
+        const auto& route = result.nonholonomic_astar_path;
+        if (choice.preset == Preset::sealed_goal) {
+            require_preset(route.empty(), "Route reached goal through a closed wall", choice.name);
+            require_preset(
+                result.termination == SearchTermination::frontier_exhausted ||
+                    result.termination == SearchTermination::expansion_limit,
+                "Missing search exhaustion status",
+                choice.name
+            );
+            return;
+        }
+
+        const auto goal = scenario_pose(scene.goal);
+        require_preset(!route.empty(), "No route found", choice.name);
+        require_preset(
+            result.termination == SearchTermination::found,
+            "Missing successful termination",
+            choice.name
+        );
+        require_preset(route.back().pos == goal.pos, "Wrong goal position", choice.name);
+        require_preset(route.back().theta == goal.theta, "Wrong arrival heading", choice.name);
+
+        constexpr float voxel_size = planner_test_scene::voxel_size;
+        std::set<std::pair<std::int64_t, std::int64_t>> obstacles;
+        for (const auto& pillar : scene.pillars) {
+            obstacles.emplace(pillar.x, pillar.z);
+        }
+        for (const auto& point : route) {
+            const auto x = static_cast<std::int64_t>(std::floor(point.pos.x / voxel_size));
+            const auto z = static_cast<std::int64_t>(std::floor(point.pos.z / voxel_size));
+            require_preset(!obstacles.contains({x, z}), "Route crossed a pillar", choice.name);
+        }
+
+        const auto motion = measure_motion(route);
+        switch (choice.preset) {
+            case Preset::garage_forward:
+                require_preset(motion.last_direction == 1, "Expected nose-first entry", choice.name);
+                check_sampled_body_clearance(route, scene.pillars, vehicle, choice.name);
+                break;
+            case Preset::garage_reverse:
+                require_preset(motion.last_direction == -1, "Expected reverse entry", choice.name);
+                check_sampled_body_clearance(route, scene.pillars, vehicle, choice.name);
+                break;
+            case Preset::parallel_parking:
+                require_preset(motion.last_direction == -1, "Expected reverse parking", choice.name);
+                check_sampled_body_clearance(route, scene.pillars, vehicle, choice.name);
+                break;
+            case Preset::reverse_bay:
+                require_preset(motion.used_reverse, "Expected a reversing section", choice.name);
+                break;
+            case Preset::three_point_turn:
+                require_preset(motion.switches >= 2, "Expected at least two shifts", choice.name);
+                check_sampled_body_clearance(route, scene.pillars, vehicle, choice.name);
+                break;
+            case Preset::narrow_passage:
+                check_sampled_body_clearance(route, scene.pillars, vehicle, choice.name);
+                break;
+            default:
+                break;
+        }
+    }
+
+    void check_flat_planner_presets() {
+        planner_benchmark::PresetRunner runner;
+        std::string failures;
+        for (const auto& group : planner_test_scene::groups()) {
+            for (const auto& choice : group.scenes) {
+                const auto scene = planner_test_scene::make(choice.preset);
+                runner.load(scene);
+                const auto result = runner.plan(scene.start, scene.goal);
+                try {
+                    check_preset_route(choice, scene, result, runner.vehicle());
+                } catch (const std::runtime_error& error) {
+                    failures += std::string(error.what()) + '\n';
+                }
+            }
+        }
+        if (!failures.empty()) {
+            throw std::runtime_error(failures);
+        }
+    }
 }
 
 int main() {
     try {
         check_streaming();
         check_world_space_radius();
+        check_flat_terrain();
         check_surface_at_upper_boundary();
         check_terrain_view_preserves_residency();
         check_slope_obstacles();
         check_gpu_guide_rejects_blocked_ascent();
         check_expansion_trace();
         check_terrain_path_planning();
+        check_flat_planner_presets();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

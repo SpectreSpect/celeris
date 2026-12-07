@@ -1,5 +1,6 @@
 #include "../voxel_grid.h"
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
@@ -8,6 +9,7 @@
 #include "../../vulkan_self/push_constants_structures.h"
 #include "../../vulkan_self/window.h"
 #include "../shader_helper/buffer_dispatch_arg.h"
+#include "flat_chunk_generator.h"
 #include "perlin_chunk_generator.h"
 
 namespace {
@@ -16,19 +18,18 @@ namespace {
             glm::dvec2(params.voxel_size.x, params.voxel_size.z);
     }
 
-    bool rebase_axis(float& position, double& origin_chunks, double chunk_size) {
+    float rebase_axis(double position, double& origin_chunks, double chunk_size) {
         if (!std::isfinite(position) || !std::isfinite(chunk_size) || chunk_size <= 0) {
             throw std::invalid_argument("Invalid terrain camera position or chunk size");
         }
 
         constexpr double rebase_distance_chunks = 64;
         if (std::abs(position) < rebase_distance_chunks * chunk_size) {
-            return false;
+            return static_cast<float>(position);
         }
         const double shift = std::floor(position / chunk_size);
         origin_chunks += shift;
-        position = static_cast<float>(std::fma(-shift, chunk_size, position));
-        return true;
+        return static_cast<float>(std::fma(-shift, chunk_size, position));
     }
 
     class SurfaceChunkSelection {
@@ -152,16 +153,19 @@ struct VoxelGrid::TerrainUpdate {
 VoxelGrid::TerrainUpdate VoxelGrid::prepare_terrain_update(
     const Camera& camera,
     float aspect,
-    const terrain::Settings& settings) const
+    bool source_changed,
+    std::optional<glm::dvec3> world_view) const
 {
     Camera local_camera = camera;
-    auto origin_chunks = m_terrain_origin_chunks;
+    const auto position = world_view.value_or(glm::dvec3(camera.position));
+    auto origin_chunks = world_view ? glm::dvec2(0) : m_terrain_origin_chunks;
     const auto size = horizontal_chunk_size(m_params);
-    const bool moved_x = rebase_axis(local_camera.position.x, origin_chunks.x, size.x);
-    const bool moved_z = rebase_axis(local_camera.position.z, origin_chunks.y, size.y);
+    local_camera.position.x = rebase_axis(position.x, origin_chunks.x, size.x);
+    local_camera.position.y = static_cast<float>(position.y);
+    local_camera.position.z = rebase_axis(position.z, origin_chunks.y, size.y);
 
     const terrain::ChunkRenderSphere empty;
-    const bool rebased = moved_x || moved_z;
+    const bool rebased = origin_chunks != m_terrain_origin_chunks;
     const auto previous = rebased ? empty : m_terrain_region.value_or(empty);
     const auto region = terrain::select_render_sphere(
         local_camera.position,
@@ -179,7 +183,7 @@ VoxelGrid::TerrainUpdate VoxelGrid::prepare_terrain_update(
         .view_projection = local_camera.get_projection_matrix(aspect) * local_camera.get_view_matrix(),
         .membership_changed = membership_changed,
         .refresh_all = (membership_changed && !region.has_overlap) ||
-            settings != m_terrain_settings || m_regeneration_requested
+            source_changed || m_regeneration_requested
     };
 }
 
@@ -273,6 +277,26 @@ void VoxelGrid::update_terrain_view(const Window& window, const Camera& camera) 
     m_terrain_view_projection = view_projection;
 }
 
+void VoxelGrid::submit_terrain_update(
+    Camera& camera,
+    const TerrainUpdate& update,
+    ChunkGenerationStage& initializer)
+{
+    if (update.changes_chunks() || update.view_projection != m_terrain_view_projection) {
+        {
+            auto scope = m_command_buffer.begin_scope();
+            record_terrain_update(m_command_buffer, update, initializer);
+        }
+        submit_compute_commands();
+    }
+
+    m_regeneration_requested = false;
+    m_terrain_origin_chunks = update.origin_chunks;
+    camera.position = update.local_position;
+    m_terrain_region = update.next;
+    m_terrain_view_projection = update.view_projection;
+}
+
 void VoxelGrid::update_terrain(
     Window& window,
     Camera& camera,
@@ -280,15 +304,13 @@ void VoxelGrid::update_terrain(
 {
     std::lock_guard lock(m_compute_mutex);
     apply_pending_generation_changes();
-    const float aspect = static_cast<float>(window.width()) / window.height();
-    if (!m_terrain_region || settings != m_terrain_settings) {
+    const auto* previous = std::get_if<terrain::Settings>(&m_terrain_source);
+    const bool changed = !previous || *previous != settings;
+    if (!m_terrain_region || changed) {
         terrain::voxel_height_range(settings, m_params.voxel_size.y);
     }
-    const auto update = prepare_terrain_update(camera, aspect, settings);
-    if (!update.changes_chunks() && update.view_projection == m_terrain_view_projection) {
-        return;
-    }
-
+    const float aspect = static_cast<float>(window.width()) / window.height();
+    const auto update = prepare_terrain_update(camera, aspect, changed);
     terrain::PerlinChunkGenerator perlin(
         m_pass_instances.generate_perlin_chunks_pi,
         m_buffers.terrain_noise_origins,
@@ -296,26 +318,49 @@ void VoxelGrid::update_terrain(
         update.next.bounds
     );
     if (!m_terrain_noise_origins_valid || update.origin_chunks != m_terrain_origin_chunks ||
-        !update.next.bounds.same_columns(update.previous.bounds) ||
-        settings.scale != m_terrain_settings.scale ||
-        settings.offset_x != m_terrain_settings.offset_x ||
-        settings.offset_z != m_terrain_settings.offset_z) {
+        !update.next.bounds.same_columns(update.previous.bounds) || !previous ||
+        settings.scale != previous->scale || settings.offset_x != previous->offset_x ||
+        settings.offset_z != previous->offset_z) {
         // If a stage throws during recording, re-upload for the next requested window.
         m_terrain_noise_origins_valid = false;
         perlin.upload_noise_origins(update.origin_chunks, horizontal_chunk_size(m_params));
     }
 
-    {
-        auto scope = m_command_buffer.begin_scope();
-        record_terrain_update(m_command_buffer, update, perlin);
-    }
-    submit_compute_commands();
-
-    m_regeneration_requested = false;
-    m_terrain_origin_chunks = update.origin_chunks;
-    camera.position = update.local_position;
-    m_terrain_region = update.next;
-    m_terrain_settings = settings;
+    submit_terrain_update(camera, update, perlin);
+    m_terrain_source = settings;
     m_terrain_noise_origins_valid = true;
-    m_terrain_view_projection = update.view_projection;
+}
+
+void VoxelGrid::update_flat_terrain(
+    Window& window,
+    Camera& camera,
+    std::span<const terrain::Pillar> pillars,
+    std::optional<glm::dvec3> world_view)
+{
+    std::lock_guard lock(m_compute_mutex);
+    apply_pending_generation_changes();
+    const auto* previous = std::get_if<Pillars>(&m_terrain_source);
+    const bool changed = !previous || !std::ranges::equal(pillars, *previous);
+    const float aspect = static_cast<float>(window.width()) / window.height();
+    const auto update = prepare_terrain_update(camera, aspect, changed, world_view);
+
+    Pillars next;
+    if (changed) {
+        next.assign(pillars.begin(), pillars.end());
+    }
+    terrain::FlatChunkGenerator flat(
+        m_pass_instances.generate_flat_chunks_pi,
+        m_buffers.terrain_pillars,
+        m_uploaded_pillar_count.value_or(0)
+    );
+    if (changed || !m_uploaded_pillar_count || update.origin_chunks != m_terrain_origin_chunks) {
+        m_uploaded_pillar_count.reset();
+        flat.upload_pillars(pillars, update.origin_chunks, m_params.chunk_size);
+    }
+
+    submit_terrain_update(camera, update, flat);
+    if (changed) {
+        m_terrain_source = std::move(next);
+    }
+    m_uploaded_pillar_count = flat.pillar_count();
 }

@@ -1,0 +1,75 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+layout(local_size_x = 256) in;
+
+#include "chunk_pool/generation_batch.inc"
+
+struct PillarEntry {
+    int chunk_x;
+    int chunk_z;
+    uint column;
+    int height;
+};
+
+layout(std430, binding = 3) readonly buffer PillarTable { PillarEntry pillars[]; };
+layout(push_constant) uniform Parameters {
+    ivec4 chunk_size;
+    uint pack_bits;
+    uint pillar_count;
+};
+
+#include "chunk_pool/terrain_columns.inc"
+
+bool before_column(PillarEntry entry, ivec2 chunk, uint column) {
+    if (entry.chunk_x != chunk.x) {
+        return entry.chunk_x < chunk.x;
+    }
+    if (entry.chunk_z != chunk.y) {
+        return entry.chunk_z < chunk.y;
+    }
+    return entry.column < column;
+}
+
+int pillar_height(ivec2 chunk, uint column) {
+    uint first = 0u;
+    uint last = pillar_count;
+    while (first < last) {
+        uint middle = first + (last - first) / 2u;
+        if (before_column(pillars[middle], chunk, column)) {
+            first = middle + 1u;
+        } else {
+            last = middle;
+        }
+    }
+    if (first < pillar_count) {
+        PillarEntry entry = pillars[first];
+        if (entry.chunk_x == chunk.x && entry.chunk_z == chunk.y && entry.column == column) {
+            return entry.height;
+        }
+    }
+    return 0;
+}
+
+void main() {
+    uint id = generation_chunk_id();
+    ivec3 position = terrain_chunk_position(id);
+    VoxelData road = VoxelData(pack_voxel_type_flags(1u, VOXEL_VISABILITY_FLAG_BIT), 0x12161BFFu);
+    uint flags = VOXEL_VISABILITY_FLAG_BIT | VOXEL_CURVATURE_LIMIT_EXCEEDED_BIT;
+    VoxelData pillar = VoxelData(pack_voxel_type_flags(1u, flags), 0xFFFFFFFFu);
+
+    uint width = uint(chunk_size.x);
+    uint count = width * uint(chunk_size.z);
+    for (uint i = gl_LocalInvocationIndex; i < count; i += gl_WorkGroupSize.x) {
+        ivec2 local_xz = ivec2(i % width, i / width);
+        int height = pillar_height(position.xz, i);
+        write_terrain_column(
+            terrain_column_start(id, local_xz),
+            position.y * chunk_size.y,
+            height - 1,
+            road,
+            pillar,
+            height > 0 ? pillar : road
+        );
+    }
+}

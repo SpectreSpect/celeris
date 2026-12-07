@@ -23,17 +23,14 @@ include(CTest)
 option(CELERIS_BUILD_GPU_TESTS "Build Vulkan integration tests (require a display)" OFF)
 
 add_executable(app main.cpp)
-if(BUILD_TESTING AND CELERIS_BUILD_GPU_TESTS)
-  add_library(celeris_runtime OBJECT)
-  target_link_libraries(app PRIVATE celeris_runtime)
-  set(runtime_target celeris_runtime)
-else()
-  set(runtime_target app)
-endif()
+add_library(celeris_runtime OBJECT)
+target_link_libraries(app PRIVATE celeris_runtime)
+set(runtime_target celeris_runtime)
 
 target_sources(${runtime_target} PRIVATE
   ui_elements/terrain_panel.cpp
   voxel_grid_vulkan/generation/chunk_generation_stage.cpp
+  voxel_grid_vulkan/terrain/flat_chunk_generator.cpp
   voxel_grid_vulkan/terrain/perlin_chunk_generator.cpp
   voxel_grid_vulkan/terrain/perlin_terrain.cpp
   voxel_grid_vulkan/terrain/chunk_render_sphere.cpp
@@ -160,6 +157,7 @@ target_sources(${runtime_target} PRIVATE
   autopilot/gamepad_controller.cpp
   autopilot/vehicle_state_receiver.cpp
   autopilot/path_planner.cpp
+  autopilot/planner_test_scene.cpp
   autopilot/terrain_path_demo.cpp
   autopilot/terrain_route_overlay.cpp
   autopilot/waypoint_path.cpp
@@ -393,6 +391,19 @@ if(WIN32)
   set_target_properties(app PROPERTIES WIN32_EXECUTABLE OFF)
 endif()
 
+add_library(planner_path_metrics STATIC benchmarks/planner/path_metrics.cpp)
+target_compile_features(planner_path_metrics PUBLIC cxx_std_20)
+target_link_libraries(planner_path_metrics PUBLIC glm::glm)
+
+add_executable(planner_benchmark
+  benchmarks/planner/main.cpp
+  benchmarks/planner/preset_runner.cpp
+)
+target_link_libraries(planner_benchmark PRIVATE celeris_runtime planner_path_metrics)
+target_include_directories(planner_benchmark PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+# The benchmark uses the same shaders and vehicle configuration staged by the app.
+add_dependencies(planner_benchmark app)
+
 if(BUILD_TESTING)
   add_executable(perlin_terrain_test
     tests/terrain/perlin_terrain_test.cpp
@@ -402,6 +413,11 @@ if(BUILD_TESTING)
   target_link_libraries(perlin_terrain_test PRIVATE glm::glm)
   target_include_directories(perlin_terrain_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   add_test(NAME perlin_terrain COMMAND perlin_terrain_test)
+
+  add_executable(planner_path_metrics_test tests/terrain/planner_path_metrics_test.cpp)
+  target_link_libraries(planner_path_metrics_test PRIVATE planner_path_metrics)
+  target_include_directories(planner_path_metrics_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  add_test(NAME planner_path_metrics COMMAND planner_path_metrics_test)
 endif()
 
 if(BUILD_TESTING AND CELERIS_BUILD_GPU_TESTS)
@@ -419,5 +435,6 @@ if(BUILD_TESTING AND CELERIS_BUILD_GPU_TESTS)
   endfunction()
 
   add_voxel_gpu_test(streaming_terrain streaming_terrain_test.cpp)
+  target_sources(streaming_terrain_test PRIVATE benchmarks/planner/preset_runner.cpp)
   add_voxel_gpu_test(chunk_generation chunk_generation_test.cpp)
 endif()

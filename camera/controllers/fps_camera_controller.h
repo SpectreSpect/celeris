@@ -7,6 +7,9 @@ class FPSCameraController {
 public:
     explicit FPSCameraController(Camera& camera);
 
+    // The direction must be finite with a nonzero horizontal component.
+    void look_in_direction(glm::vec3 direction);
+
     void update(Window& window, float delta_time);
 
     void update_keyboard(Window& window, float delta_time);

@@ -66,6 +66,7 @@ public:
     VulkanShaderModule select_surface_chunks_cs;
     VulkanShaderModule request_chunk_generation_cs;
     VulkanShaderModule initialize_chunks_cs;
+    VulkanShaderModule generate_flat_chunks_cs;
     VulkanShaderModule generate_perlin_chunks_cs;
     VulkanShaderModule finalize_generation_cs;
     VulkanShaderModule write_voxels_to_grid_cs;

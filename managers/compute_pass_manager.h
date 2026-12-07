@@ -59,6 +59,7 @@ public:
     ComputePass select_surface_chunks_cp;
     ComputePass request_chunk_generation_cp;
     ComputePass initialize_chunks_cp;
+    ComputePass generate_flat_chunks_cp;
     ComputePass generate_perlin_chunks_cp;
     ComputePass finalize_generation_cp;
     ComputePass write_voxels_to_grid_cp;

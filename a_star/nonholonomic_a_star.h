@@ -29,6 +29,17 @@ class VoxelGrid;
 class VulkanSubmitContext;
 class UnimpendedPathFinder;
 
+enum class SearchTermination {
+    not_finished,
+    found,
+    frontier_exhausted,
+    expansion_limit,
+    invalid_endpoints, // Could not ground the requested start or goal in exact-goal mode.
+    no_reference, // Plain A* returned no guide and the selected mode requires one.
+    error,
+    cancelled
+};
+
 class NonholonomicAStar {
 public:
     _XCLASS_NAME(NonholonomicAStar);
@@ -81,6 +92,7 @@ public:
         std::vector<float> dubins_distance_to_end;
         uint64_t counter = 0;
         bool reeds_shepp_shot_requested = false;
+        SearchTermination termination = SearchTermination::not_finished;
     };
 
     typedef NonholonomicAStarParams NonholonomicAStarDesc;

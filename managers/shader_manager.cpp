@@ -80,6 +80,10 @@ ShaderManager::ShaderManager(VulkanDevice& device)
             device,
             path_utils::executable_dir() / "shaders/voxel_grid/initialize_chunks.comp.spv"
         ),
+        generate_flat_chunks_cs(
+            device,
+            path_utils::executable_dir() / "shaders/voxel_grid/generate_flat_chunks.comp.spv"
+        ),
         generate_perlin_chunks_cs(
             device,
             path_utils::executable_dir() / "shaders/voxel_grid/generate_perlin_chunks.comp.spv"

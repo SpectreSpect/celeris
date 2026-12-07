@@ -1,6 +1,8 @@
 #include "terrain_path_demo.h"
 
+#include <limits>
 #include <utility>
+#include <vector>
 
 #include "terrain_route_overlay.h"
 #include "../camera/camera.h"
@@ -9,6 +11,8 @@
 #include "../vulkan_self/vulkan_submit_context.h"
 
 namespace {
+    constexpr terrain::Settings flat_surface{.amplitude = 0.0f, .projection = 1.0f};
+
     PathPlanner::Desc planner_desc(const VehicleGeometry& vehicle) {
         PathPlanner::Desc desc;
         desc.publish_search_progress = true;
@@ -22,6 +26,21 @@ namespace {
         search.require_exact_goal = true;
         search.use_reed_shepps_fallback = true;
         return desc;
+    }
+
+    bool set_pillar(std::vector<terrain::Pillar>& pillars, terrain::Pillar pillar) {
+        for (auto& existing : pillars) {
+            if (existing.x != pillar.x || existing.z != pillar.z) {
+                continue;
+            }
+            if (existing.height == pillar.height) {
+                return false;
+            }
+            existing.height = pillar.height;
+            return true;
+        }
+        pillars.push_back(pillar);
+        return true;
     }
 }
 
@@ -57,6 +76,71 @@ TerrainPathDemo::TerrainPathDemo(
         )
 {
     m_planner.start(std::move(submit));
+}
+
+std::optional<planner_test_scene::Preset> TerrainPathDemo::test_scene() const noexcept {
+    return m_test_scene ? std::optional(m_test_scene->preset) : std::nullopt;
+}
+
+void TerrainPathDemo::select_test_scene(std::optional<planner_test_scene::Preset> preset) {
+    if (busy()) {
+        return;
+    }
+    if (preset) {
+        m_test_scene = ActiveScene{*preset, planner_test_scene::make(*preset)};
+        m_start = world_marker(m_test_scene->scene.start);
+        m_goal = world_marker(m_test_scene->scene.goal);
+        m_overlay.set_start(m_start->pose, m_start->origin);
+        m_overlay.set_goal(m_goal->pose, m_goal->origin);
+        clear_result("Ready to build the route.");
+        return;
+    }
+    m_test_scene.reset();
+    m_start.reset();
+    m_goal.reset();
+    m_overlay.set_start(std::nullopt, {});
+    m_overlay.set_goal(std::nullopt, {});
+    clear_result("Set a start and a goal to build a route.");
+}
+
+void TerrainPathDemo::place_pillar(const Camera& camera, int height) {
+    if (busy() || !m_test_scene || height <= 0) {
+        return;
+    }
+    const auto world = m_grid.terrain_world_position(camera);
+    const auto size = m_grid.params().voxel_size;
+    const auto column = glm::floor(glm::dvec2(world.x / size.x, world.z / size.z));
+    constexpr double lower = static_cast<double>(std::numeric_limits<std::int64_t>::min());
+    if (!(column.x >= lower && column.x < -lower && column.y >= lower && column.y < -lower)) {
+        return;
+    }
+    const terrain::Pillar pillar{
+        .x = static_cast<std::int64_t>(column.x),
+        .z = static_cast<std::int64_t>(column.y),
+        .height = height
+    };
+    if (set_pillar(m_test_scene->scene.pillars, pillar)) {
+        clear_result("Pillar placed. Build the route again.");
+    }
+}
+
+void TerrainPathDemo::update_terrain(
+    Window& window,
+    Camera& camera,
+    const terrain::Settings& perlin,
+    std::optional<glm::dvec3> world_view)
+{
+    if (m_test_scene) {
+        m_grid.update_flat_terrain(window, camera, m_test_scene->scene.pillars, world_view);
+        update_surface(flat_surface, camera);
+    } else {
+        m_grid.update_terrain(window, camera, perlin);
+        update_surface(perlin, camera);
+    }
+}
+
+TerrainPathDemo::Marker TerrainPathDemo::world_marker(const planner_test_scene::Pose& pose) {
+    return {NonholonomicPos{.theta = pose.heading}, pose.position};
 }
 
 void TerrainPathDemo::update_surface(const terrain::Settings& settings, const Camera& camera) {

@@ -12,6 +12,48 @@ namespace {
         ImGui::SliderFloat(label, &value, low, high, "%.1f m", clamp);
     }
 
+    void draw_scene_group(
+        const planner_test_scene::Group& group,
+        std::optional<planner_test_scene::Preset> scene,
+        TerrainPanel::PlanningActions& actions)
+    {
+        if (!ImGui::BeginMenu(group.name)) {
+            return;
+        }
+        for (const auto& choice : group.scenes) {
+            const bool selected = choice.preset == scene;
+            if (ImGui::MenuItem(choice.name, nullptr, selected) && !selected) {
+                actions.scene_change = TerrainPanel::SceneChange{choice.preset};
+            }
+            ImGui::SetItemTooltip("%s", choice.purpose);
+        }
+        ImGui::EndMenu();
+    }
+
+    void draw_scene_picker(
+        std::optional<planner_test_scene::Preset> scene,
+        bool busy,
+        TerrainPanel::PlanningActions& actions)
+    {
+        constexpr auto perlin = "Perlin terrain";
+        const auto* active = scene ? &planner_test_scene::choice(*scene) : nullptr;
+        ImGui::BeginDisabled(busy);
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+        if (ImGui::BeginCombo("##Scene", active ? active->name : perlin)) {
+            if (ImGui::MenuItem(perlin, nullptr, !scene) && scene) {
+                actions.scene_change = TerrainPanel::SceneChange{std::nullopt};
+            }
+            ImGui::Separator();
+            for (const auto& group : planner_test_scene::groups()) {
+                draw_scene_group(group, scene, actions);
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::EndDisabled();
+        const char* purpose = active ? active->purpose : "Explore hills and adjust the slope limit.";
+        ImGui::TextWrapped("%s", purpose);
+    }
+
     void draw_field_controls(terrain::Settings& settings) {
         ImGui::SeparatorText("Height field");
         length_slider("Height", settings.amplitude, 0, 20);
@@ -35,17 +77,24 @@ namespace {
         ImGui::SetItemTooltip("0%% keeps the relief. At 100%% the surface lies on the XZ plane.");
     }
 
-    TerrainPanel::PlanningActions planning_shortcuts(const TerrainPanel::PlanningState& state) {
+    TerrainPanel::PlanningActions planning_shortcuts(
+        const TerrainPanel::PlanningState& state,
+        std::optional<int> pillar_height)
+    {
         if (state.busy || ImGui::GetIO().WantTextInput) {
             return {};
         }
 
-        return {
+        TerrainPanel::PlanningActions actions{
             .set_start = ImGui::IsKeyPressed(ImGuiKey_1, false),
             .set_goal = ImGui::IsKeyPressed(ImGuiKey_2, false),
             .build_path = state.has_start && state.has_goal &&
                 ImGui::IsKeyPressed(ImGuiKey_3, false)
         };
+        if (pillar_height && ImGui::IsKeyPressed(ImGuiKey_4, false)) {
+            actions.pillar_height = pillar_height;
+        }
+        return actions;
     }
 
     void draw_route_legend() {
@@ -62,6 +111,7 @@ namespace {
     void draw_planning_actions(
         const TerrainPanel::PlanningState& state,
         terrain::Settings& settings,
+        bool perlin,
         TerrainPanel::PlanningActions& actions)
     {
         ImGui::SeparatorText("A*");
@@ -79,9 +129,11 @@ namespace {
             actions.build_path = true;
         }
         ImGui::EndDisabled();
-        ImGui::SliderFloat("Max slope", &settings.max_drivable_slope, 0, 5, "%.2f m/m", clamp);
-        ImGui::SetItemTooltip("The planner rejects terrain steeper than this rise over run.");
-        ImGui::Checkbox("Highlight slope obstacles", &settings.show_slope_obstacles);
+        if (perlin) {
+            ImGui::SliderFloat("Max slope", &settings.max_drivable_slope, 0, 5, "%.2f m/m", clamp);
+            ImGui::SetItemTooltip("The planner rejects terrain steeper than this rise over run.");
+            ImGui::Checkbox("Highlight slope obstacles", &settings.show_slope_obstacles);
+        }
         ImGui::EndDisabled();
     }
 
@@ -113,6 +165,27 @@ void TerrainPanel::pause_animation() {
     m_animate = false;
 }
 
+void TerrainPanel::draw_scene_controls(
+    std::optional<planner_test_scene::Preset> scene,
+    bool busy,
+    PlanningActions& actions)
+{
+    draw_scene_picker(scene, busy, actions);
+    if (scene) {
+        ImGui::BeginDisabled(busy);
+        ImGui::SliderInt("Pillar height", &m_pillar_height, 1, 64, "%d blocks", clamp);
+        if (ImGui::Button("Place pillar (4)")) {
+            actions.pillar_height = m_pillar_height;
+        }
+        ImGui::SetItemTooltip("Place or resize a pillar directly below the camera.");
+        ImGui::SameLine();
+        if (ImGui::Button("Reset scene")) {
+            actions.scene_change = SceneChange{scene};
+        }
+        ImGui::EndDisabled();
+    }
+}
+
 void TerrainPanel::draw_search_speed(PlanningActions& actions) {
     bool changed = ImGui::Checkbox("Limit search speed", &m_limit_search_speed);
     if (m_limit_search_speed) {
@@ -136,7 +209,8 @@ void TerrainPanel::draw_search_speed(PlanningActions& actions) {
 TerrainPanel::PlanningActions TerrainPanel::update(
     float elapsed_seconds,
     glm::dvec3 world_position,
-    const PlanningState& planning)
+    const PlanningState& planning,
+    std::optional<planner_test_scene::Preset> scene)
 {
     ImGui::SetNextWindowPos(ImVec2(18, 18), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowSize(ImVec2(272, 0), ImGuiCond_Always);
@@ -145,10 +219,13 @@ TerrainPanel::PlanningActions TerrainPanel::update(
     ImGui::PushStyleColor(ImGuiCol_TitleBgActive, ImVec4(0.16f, 0.30f, 0.39f, 1));
     ImGui::PushStyleColor(ImGuiCol_SliderGrab, ImVec4(0.38f, 0.67f, 0.83f, 1));
 
-    auto actions = planning_shortcuts(planning);
+    auto actions = planning_shortcuts(planning, scene ? std::optional(m_pillar_height) : std::nullopt);
     if (ImGui::Begin("Terrain planning", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::PushItemWidth(154);
-        if (ImGui::CollapsingHeader("Perlin noise")) {
+        if (ImGui::CollapsingHeader("Test scenes", ImGuiTreeNodeFlags_DefaultOpen)) {
+            draw_scene_controls(scene, planning.busy, actions);
+        }
+        if (!scene && ImGui::CollapsingHeader("Perlin noise")) {
             ImGui::BeginDisabled(planning.busy);
             draw_field_controls(m_settings);
             draw_slice_controls();
@@ -160,9 +237,9 @@ TerrainPanel::PlanningActions TerrainPanel::update(
             }
             ImGui::EndDisabled();
         }
-        draw_planning_actions(planning, m_settings, actions);
+        draw_planning_actions(planning, m_settings, !scene, actions);
         draw_search_speed(actions);
-        if (m_settings.show_slope_obstacles) {
+        if (!scene && m_settings.show_slope_obstacles) {
             ImGui::TextColored({0.85f, 0.25f, 0.60f, 1.0f}, "Magenta  Slope obstacle");
         }
         ImGui::TextWrapped("%s", planning.status);
@@ -174,7 +251,7 @@ TerrainPanel::PlanningActions TerrainPanel::update(
     ImGui::End();
     ImGui::PopStyleColor(2);
     ImGui::PopStyleVar(2);
-    if (m_animate && !planning.busy && !actions.build_path) {
+    if (m_animate && !scene && !actions.scene_change && !planning.busy && !actions.build_path) {
         const float next_slice = m_settings.slice + elapsed_seconds * m_slice_speed;
         m_settings.slice = std::fmod(next_slice, slice_period);
     }
