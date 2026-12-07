@@ -43,6 +43,7 @@ public:
         std::vector<NonholonomicPos> nonholonomic_astar_path;
         std::vector<LineInstance> explored_paths;
         MotionTrace motion_trace;
+        // Prepared reference waypoints in planner-local metres, in either reference path mode.
         std::vector<NonholonomicPos> unimpended_path;
         AvgTimer total_path_finding_time;
         float total_time_ms = 0.0f;
@@ -67,6 +68,7 @@ public:
         std::vector<TracedMotionSegment> segments;
         bool trace_truncated = false;
         bool finished = false;
+        std::optional<std::vector<NonholonomicPos>> reference_waypoints;
     };
 
     PathPlanner(
@@ -97,13 +99,18 @@ public:
     void start(VulkanSubmitContext&& submit_context);
     void stop() noexcept;
 
-    uint64_t request_path_replan(NonholonomicPos start_pos, NonholonomicPos goal_pos);
+    uint64_t request_path_replan(
+        NonholonomicPos start_pos,
+        NonholonomicPos goal_pos,
+        ReferencePathMode reference_path_mode = ReferencePathMode::unimpended,
+        GoalConnectionMode goal_connection_mode = GoalConnectionMode::normal);
 
     // Applies to planners with live progress enabled. Zero lets an active search run full speed.
     void set_search_speed(uint32_t expansions_per_second);
 
     /*
-        Drain pending path samples and the one-time plain A* reference for this request.
+        Drain pending path samples and the reference for this request. The plain A* voxel path
+        and prepared reference waypoints in planner-local metres are published separately.
         Counters describe the most recent publication. A stale ID returns an empty result.
         The final result contains the trimmed trace and supersedes these display deltas.
         Stopping also marks progress finished and may leave the request without a result.
@@ -178,12 +185,16 @@ private:
     std::atomic<uint64_t> m_replan_start_count = 0;
     NonholonomicPos m_requested_start;
     NonholonomicPos m_requested_goal;
+    ReferencePathMode m_requested_reference_path_mode = ReferencePathMode::unimpended;
+    GoalConnectionMode m_requested_goal_connection_mode = GoalConnectionMode::normal;
 
     void planner_loop(VulkanSubmitContext submit_context);
     void plan_path(
         VulkanSubmitContext& submit_context,
         NonholonomicPos start_pos,
         NonholonomicPos goal_pos,
+        ReferencePathMode reference_path_mode,
+        GoalConnectionMode goal_connection_mode,
         uint64_t request_id);
 
     // The caller holds m_request_mutex.

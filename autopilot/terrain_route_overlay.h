@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <span>
@@ -17,10 +18,12 @@ class VulkanEngine;
     Poses and search results use local XZ coordinates. Each supplied origin is the
     absolute XZ position of that local frame, in metres. The overlay keeps its
     position when the renderer rebases. The borrowed line mesh and material must
-    outlive the overlay. Construction uses five material slots.
+    outlive the overlay and provide the specified number of material slots.
 */
 class TerrainRouteOverlay final : public SceneObject {
 public:
+    static constexpr std::uint32_t material_slots = 6;
+
     struct Segment {
         glm::vec2 from;
         glm::vec2 to;
@@ -37,6 +40,7 @@ public:
         std::vector<Segment> guide;
         std::vector<Segment> forward;
         std::vector<Segment> reverse;
+        std::vector<glm::vec2> waypoints;
     };
 
     TerrainRouteOverlay(
@@ -68,6 +72,9 @@ public:
     void append_motion_trace(std::span<const TracedMotionSegment> new_segments);
 
     void set_guide_path(std::span<const glm::ivec3> path);
+
+    // Positions supplied to the nonholonomic search in local metres.
+    void set_reference_waypoints(std::span<const NonholonomicPos> waypoints);
 
     void set_result(const PathPlanner::PathPlannerResult& result, glm::dvec2 request_origin);
 

@@ -1,0 +1,62 @@
+#pragma once
+
+#include <cstddef>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "autopilot/planner_test_scene.h"
+#include "path_metrics.h"
+
+namespace planner_benchmark {
+    enum class SmacTermination {
+        found,
+        no_path,
+        expansion_limit,
+        invalid_endpoints,
+        error
+    };
+
+    struct SmacResult {
+        std::vector<PathPoint> path;
+        double plan_ms = 0.0;
+        std::size_t expanded_states = 0;
+        SmacTermination termination = SmacTermination::error;
+        std::string error;
+    };
+
+    /*
+        Runs the installed Nav2 Smac Hybrid-A* search on the benchmark's flat binary map.
+        Use one sequential runner at a time because Nav2 Humble shares Hybrid state
+        between search instances. Load a scene before planning, and keep it loaded for
+        the duration of a request.
+    */
+    class SmacRunner {
+    public:
+        SmacRunner(
+            const VehicleGeometry& vehicle,
+            double minimum_turning_radius_m,
+            double goal_position_tolerance_m,
+            int expansion_limit);
+
+        ~SmacRunner();
+
+        void load(const planner_test_scene::Scene& scene);
+
+        /*
+            Coordinates refer to the rear axle. The native samples are returned in
+            start-to-goal order. The gear of each sampled interval is inferred from its
+            displacement and heading because the upstream result carries poses only.
+            Planning time includes per-request search setup and excludes map construction
+            and conversion of the result. The common validator judges the returned path.
+        */
+        [[nodiscard]]
+        SmacResult plan(
+            const planner_test_scene::Pose& start,
+            const planner_test_scene::Pose& goal);
+
+    private:
+        class Impl;
+        std::unique_ptr<Impl> m_impl;
+    };
+}

@@ -8,20 +8,25 @@
 
 #include "camera/camera.h"
 #include "path_utils.h"
+#include "preset_grid.h"
 #include "vulkan_self/vulkan_submit_context.h"
 
 namespace planner_benchmark {
     namespace {
         VoxelGrid::VoxelGridDesc preset_grid_desc() {
             auto desc = terrain_test::test_grid_desc();
+            desc.chunk_size = preset_grid_chunk_size;
             desc.voxel_size = glm::vec3(planner_test_scene::voxel_size);
-            desc.render_distance = 32.0f;
-            desc.count_active_chunks = 512;
+            desc.render_distance = preset_grid_radius;
+            desc.count_active_chunks = preset_grid_capacity;
             desc.allocation_retry_list_size = desc.count_active_chunks;
             return desc;
         }
 
-        PathPlanner::Desc preset_planner_desc(const VehicleGeometry& vehicle) {
+        PathPlanner::Desc preset_planner_desc(
+            const VehicleGeometry& vehicle,
+            PresetRunner::GoalAcceptance goal_acceptance)
+        {
             PathPlanner::Desc desc;
             desc.footprint_horizontal_inflation = 0;
             desc.footprint_vertical_inflation = 0;
@@ -30,7 +35,7 @@ namespace planner_benchmark {
             auto& search = desc.nonholonomic_astar;
             search.wheel_base = vehicle.front_axle_from_rear - vehicle.rear_axle_from_rear;
             search.allow_flying_over_precipices = false;
-            search.require_exact_goal = true;
+            search.require_exact_goal = goal_acceptance == PresetRunner::GoalAcceptance::exact;
             search.use_reed_shepps_fallback = true;
             search.track_explored_paths = false;
             search.max_motion_trace_segments = 0;
@@ -46,7 +51,8 @@ namespace planner_benchmark {
     PresetRunner::Worker::Worker(
         terrain_test::VoxelGridFixture& fixture,
         const VehicleGeometry& vehicle,
-        VulkanSubmitContext submit)
+        VulkanSubmitContext submit,
+        GoalAcceptance goal_acceptance)
         :   detector(
                 fixture.engine().physical_device(),
                 fixture.engine().device(),
@@ -62,13 +68,13 @@ namespace planner_benchmark {
                 fixture.grid(),
                 detector,
                 vehicle,
-                preset_planner_desc(vehicle)
+                preset_planner_desc(vehicle, goal_acceptance)
             )
     {
         planner.start(std::move(submit));
     }
 
-    PresetRunner::PresetRunner()
+    PresetRunner::PresetRunner(GoalAcceptance goal_acceptance)
         :   m_fixture(preset_grid_desc()),
             m_vehicle(load_vehicle_geometry(
                 path_utils::executable_dir() / "configs/vehicles/gazelle_next_sim.yaml"
@@ -79,7 +85,8 @@ namespace planner_benchmark {
                 VulkanSubmitContext(
                     m_fixture.engine().device(),
                     m_fixture.engine().graphics_queue()
-                )
+                ),
+                goal_acceptance
             )
     {}
 
@@ -93,7 +100,7 @@ namespace planner_benchmark {
 
     void PresetRunner::load(const planner_test_scene::Scene& scene) {
         require_idle();
-        Camera camera({0, 4, 0});
+        Camera camera(preset_grid_view);
         m_scene_loaded = false;
         m_fixture.grid().update_flat_terrain(m_fixture.window(), camera, scene.pillars);
         m_scene_loaded = true;
@@ -105,7 +112,9 @@ namespace planner_benchmark {
 
     PathPlanner::PathPlannerResult PresetRunner::plan(
         const planner_test_scene::Pose& start,
-        const planner_test_scene::Pose& goal)
+        const planner_test_scene::Pose& goal,
+        ReferencePathMode mode,
+        GoalConnectionMode connection)
     {
         require_idle();
         if (!m_scene_loaded) {
@@ -115,8 +124,13 @@ namespace planner_benchmark {
         using namespace std::chrono_literals;
         auto& planner = m_worker.planner;
         const auto generation = planner.request_result_generation();
-        const auto deadline = std::chrono::steady_clock::now() + 15s;
-        const auto id = planner.request_path_replan(ground_pose(start), ground_pose(goal));
+        const auto deadline = std::chrono::steady_clock::now() + 45s;
+        const auto id = planner.request_path_replan(
+            ground_pose(start),
+            ground_pose(goal),
+            mode,
+            connection
+        );
         m_generation_at_submission = generation;
         while (planner.request_result_generation() == generation) {
             if (std::chrono::steady_clock::now() >= deadline) {

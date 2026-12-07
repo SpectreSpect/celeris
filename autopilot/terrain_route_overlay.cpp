@@ -21,6 +21,7 @@ namespace {
     constexpr glm::vec4 forward(1.0f, 0.016f, 0.012f, 1.0f);
     constexpr glm::vec4 reverse(0.016f, 0.11f, 1.0f, 1.0f);
     constexpr glm::vec4 lime(0.31f, 1.0f, 0.012f, 1.0f);
+    constexpr glm::vec4 cyan(0.028f, 1.0f, 0.85f, 1.0f);
     constexpr glm::vec4 start_color(0.119f, 0.580f, 1.0f, 1.0f);
     constexpr glm::vec4 goal_color(1.0f, 0.247f, 0.009f, 1.0f);
 
@@ -60,6 +61,14 @@ namespace {
         }
     }
 
+    void assign_waypoints(std::vector<glm::vec2>& points, std::span<const NonholonomicPos> poses) {
+        points.clear();
+        points.reserve(poses.size());
+        for (const auto& pose : poses) {
+            points.push_back(horizontal(pose.pos));
+        }
+    }
+
     class Ground {
     public:
         Ground(const terrain::Settings& settings, glm::vec3 voxel, glm::dvec2 origin)
@@ -84,6 +93,10 @@ namespace {
                 it->second = terrain::surface_height(m_settings, world.x, world.y, m_voxel.y);
             }
             return it->second;
+        }
+
+        float height_at(glm::vec2 local) {
+            return height(glm::ivec2(glm::floor(cell_position(local))));
         }
 
         void project(
@@ -189,6 +202,15 @@ namespace {
             }
         }
 
+        void set_points(Ground& ground, std::span<const glm::vec2> points, glm::vec4 color) {
+            begin_update(points.size());
+            for (const auto& point : points) {
+                const auto center = at_height(point, ground.height_at(point) + m_lift);
+                // The line shader's square caps turn a zero-length segment into a screen-space dot.
+                m_lines.push_back({center, center, color});
+            }
+        }
+
         void select_frame(std::size_t frame) {
             auto& buffer = m_batches[frame].buffer();
             auto& uploaded = m_uploaded[frame];
@@ -256,8 +278,8 @@ namespace {
             Ground ground(settings, voxel, position);
             const glm::vec2 heading_axis(std::cos(heading), std::sin(heading));
             const glm::vec2 nose = heading_axis * arrow.length();
-            const auto base = ground.height(glm::ivec2(glm::floor(ground.cell_position({0, 0}))));
-            const auto tip = ground.height(glm::ivec2(glm::floor(ground.cell_position(nose))));
+            const auto base = ground.height_at({0, 0});
+            const auto tip = ground.height_at(nose);
             float clearance = 0.45f;
             std::vector<LineInstance> shaft;
             ground.project({{}, nose}, 0, glm::vec4(1), shaft);
@@ -291,6 +313,7 @@ struct TerrainRouteOverlay::State {
             trace(owner, mesh, material, 1.6f, 0.09f),
             guide(owner, mesh, material, 5.5f, 0.16f),
             route(owner, mesh, material, 3.5f, 0.23f),
+            waypoints(owner, mesh, material, 6.0f, 0.30f),
             start(owner, mesh, material, start_color),
             goal(owner, mesh, material, goal_color)
     {
@@ -301,6 +324,7 @@ struct TerrainRouteOverlay::State {
         paths.add_child(trace.cloud);
         paths.add_child(guide.cloud);
         paths.add_child(route.cloud);
+        paths.add_child(waypoints.cloud);
     }
 
     Ground& ground() {
@@ -329,6 +353,7 @@ struct TerrainRouteOverlay::State {
         route.begin_update(segments.forward.size() + segments.reverse.size());
         route.append(surface, segments.forward, forward);
         route.append(surface, segments.reverse, reverse);
+        waypoints.set_points(surface, segments.waypoints, cyan);
     }
 
     void reposition() {
@@ -348,6 +373,7 @@ struct TerrainRouteOverlay::State {
     Layer trace;
     Layer guide;
     Layer route;
+    Layer waypoints;
     Marker start;
     Marker goal;
 };
@@ -440,6 +466,12 @@ void TerrainRouteOverlay::set_guide_path(std::span<const glm::ivec3> path) {
     m_state->guide.append(m_state->ground(), guide, lime);
 }
 
+void TerrainRouteOverlay::set_reference_waypoints(std::span<const NonholonomicPos> waypoints) {
+    auto& points = m_state->segments.waypoints;
+    assign_waypoints(points, waypoints);
+    m_state->waypoints.set_points(m_state->ground(), points, cyan);
+}
+
 void TerrainRouteOverlay::set_result(
     const PathPlanner::PathPlannerResult& result,
     glm::dvec2 request_origin)
@@ -447,6 +479,7 @@ void TerrainRouteOverlay::set_result(
     Geometry segments;
     append_trace_segments(segments, result.motion_trace.segments);
     assign_guide(segments.guide, result.plain_astar_path.path, m_state->voxel);
+    assign_waypoints(segments.waypoints, result.unimpended_path);
 
     const auto& chosen = result.nonholonomic_astar_path;
     for (std::size_t i = 1; i < chosen.size(); ++i) {
@@ -462,9 +495,11 @@ void TerrainRouteOverlay::clear_result() {
     m_state->segments.guide.clear();
     m_state->segments.forward.clear();
     m_state->segments.reverse.clear();
+    m_state->segments.waypoints.clear();
     m_state->trace.begin_update(0);
     m_state->guide.begin_update(0);
     m_state->route.begin_update(0);
+    m_state->waypoints.begin_update(0);
     m_state->cached_ground.reset();
 }
 
@@ -473,4 +508,5 @@ void TerrainRouteOverlay::render(Renderer&, VulkanCommandBuffer&, const glm::mat
     m_state->trace.select_frame(frame);
     m_state->guide.select_frame(frame);
     m_state->route.select_frame(frame);
+    m_state->waypoints.select_frame(frame);
 }

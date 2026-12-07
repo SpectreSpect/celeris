@@ -26,6 +26,29 @@ namespace planner_test_scene {
             Choice{Preset::three_point_turn, "Confined U-turn", "Reverse heading in a narrow yard."}
         };
 
+        constexpr std::array right_angle_turns{
+            Choice{
+                Preset::right_angle_standard,
+                "Wide corner pocket",
+                "Follow the L-shaped road with room to swing wide."
+            },
+            Choice{
+                Preset::right_angle_tight,
+                "Narrow corner pocket",
+                "Take the same turn with less room on the outside."
+            },
+            Choice{
+                Preset::right_angle_short_approach,
+                "Short approach",
+                "Enter the wide-pocket turn from 8 m closer."
+            },
+            Choice{
+                Preset::guide_corner,
+                "Guide comparison corner",
+                "Compare search near a 90-degree heading change in an open yard."
+            }
+        };
+
         constexpr std::array checks{
             Choice{Preset::narrow_passage, "Narrow passage", "Line up for a long, narrow opening."},
             Choice{Preset::sealed_goal, "Sealed goal", "The goal is cut off. Expect no route."}
@@ -35,6 +58,7 @@ namespace planner_test_scene {
             Group{"Basics", basics},
             Group{"Parking", parking},
             Group{"Tight maneuvers", maneuvers},
+            Group{"Right-angle turn", right_angle_turns},
             Group{"Planner checks", checks}
         };
 
@@ -113,11 +137,49 @@ namespace planner_test_scene {
             Wall{-1, -4, 0, 4}
         };
 
+        consteval auto right_angle_walls(float pocket_edge) {
+            return std::array{
+                Wall{-22, -10, -21, -4.5f},
+                Wall{-22, -11, pocket_edge + 1, -10},
+                Wall{pocket_edge, -10, pocket_edge + 1, 4.5f},
+                Wall{8, 4.5f, pocket_edge + 1, 5.5f},
+                Wall{8, 5.5f, 9, 22},
+                Wall{2, 21, 8, 22},
+                Wall{2, -4.5f, 3, 21},
+                Wall{-22, -4.5f, 3, -3.5f}
+            };
+        }
+
+        constexpr auto wide_corner = right_angle_walls(13);
+        constexpr auto tight_corner = right_angle_walls(9.5f);
+
+        constexpr std::array guide_corner_walls{
+            Wall{-10, -8, 8, -7},
+            Wall{9, -7, 10, 10},
+            Wall{-11, 2, -7, 3},
+            Wall{-8, 2, -7, 9}
+        };
+
         struct Layout {
             Pose start;
             Pose goal;
             std::span<const Wall> walls;
         };
+
+        /*
+            A forward-only reference for all three variants runs straight to (-0.25, -7.75).
+            A quarter circle of radius 6.5 m around (-0.25, -1.25) brings the rear axle to
+            (6.25, -1.25), heading +Z for the final straight.
+        */
+        Layout right_angle_layout(Preset preset) {
+            const double start_x = preset == Preset::right_angle_short_approach ? -9.75 : -17.75;
+            const auto& walls = preset == Preset::right_angle_tight ? tight_corner : wide_corner;
+            return {
+                {{start_x, -7.75}, 0.0f},
+                {{6.25, 14.75}, std::numbers::pi_v<float> / 2},
+                walls
+            };
+        }
 
         Layout layout(Preset preset) {
             constexpr Pose start{{-14.75, 0.25}, 0.0f};
@@ -178,6 +240,16 @@ namespace planner_test_scene {
                         {{6.25, 0.25}, 0.0f},
                         chamber_walls
                     };
+                case Preset::right_angle_standard:
+                case Preset::right_angle_tight:
+                case Preset::right_angle_short_approach:
+                    return right_angle_layout(preset);
+                case Preset::guide_corner:
+                    return {
+                        {{-7.75, -3.75}, 0.0f},
+                        {{0.25, 4.25}, std::numbers::pi_v<float> / 2},
+                        guide_corner_walls
+                    };
             }
             throw std::invalid_argument("Unknown planner test scene");
         }
@@ -217,6 +289,11 @@ namespace planner_test_scene {
             }
         }
         throw std::invalid_argument("Unknown planner test scene");
+    }
+
+    bool is_right_angle_turn(Preset preset) {
+        const auto turn = std::ranges::find(right_angle_turns, preset, &Choice::preset);
+        return turn != right_angle_turns.end();
     }
 
     Scene make(Preset preset) {

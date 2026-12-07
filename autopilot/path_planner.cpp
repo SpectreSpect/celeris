@@ -25,6 +25,15 @@ public:
         return true;
     }
 
+    bool reference_waypoints_ready(std::span<const NonholonomicPos> waypoints) override {
+        std::lock_guard lock(m_planner.m_request_mutex);
+        if (!m_planner.is_latest_search(m_request_id)) {
+            return false;
+        }
+        m_planner.m_search_progress.reference_waypoints.emplace(waypoints.begin(), waypoints.end());
+        return true;
+    }
+
     bool continue_search(
         uint64_t expanded_states,
         const MotionTrace& trace,
@@ -198,7 +207,12 @@ void PathPlanner::stop() noexcept {
         m_thread.join();
 }
 
-uint64_t PathPlanner::request_path_replan(NonholonomicPos start_pos, NonholonomicPos goal_pos) {
+uint64_t PathPlanner::request_path_replan(
+    NonholonomicPos start_pos,
+    NonholonomicPos goal_pos,
+    ReferencePathMode reference_path_mode,
+    GoalConnectionMode goal_connection_mode)
+{
     LOG_METHOD();
 
     uint64_t request_id;
@@ -206,6 +220,8 @@ uint64_t PathPlanner::request_path_replan(NonholonomicPos start_pos, Nonholonomi
         std::lock_guard lock(m_request_mutex);
         m_requested_start = start_pos;
         m_requested_goal = goal_pos;
+        m_requested_reference_path_mode = reference_path_mode;
+        m_requested_goal_connection_mode = goal_connection_mode;
         m_replan_requested = true;
         request_id = ++m_replan_request_count;
         if (m_publish_search_progress) {
@@ -240,7 +256,8 @@ PathPlanner::SearchProgress PathPlanner::take_search_progress(uint64_t request_i
         .reference_path = std::exchange(m_search_progress.reference_path, std::nullopt),
         .segments = std::exchange(m_search_progress.segments, {}),
         .trace_truncated = m_search_progress.trace_truncated,
-        .finished = m_search_progress.finished
+        .finished = m_search_progress.finished,
+        .reference_waypoints = std::exchange(m_search_progress.reference_waypoints, std::nullopt)
     };
 }
 
@@ -256,6 +273,8 @@ void PathPlanner::plan_path(
     VulkanSubmitContext& submit_context,
     NonholonomicPos start_pos,
     NonholonomicPos goal_pos,
+    ReferencePathMode reference_path_mode,
+    GoalConnectionMode goal_connection_mode,
     uint64_t request_id)
 {
     LOG_METHOD();
@@ -267,7 +286,14 @@ void PathPlanner::plan_path(
 
     LiveSearch search(*this, request_id);
     auto* observer = m_publish_search_progress ? &search : nullptr;
-    m_planner.initialize(submit_context, start_pos, goal_pos, observer);
+    m_planner.initialize(
+        submit_context,
+        start_pos,
+        goal_pos,
+        observer,
+        reference_path_mode,
+        goal_connection_mode
+    );
     if (!m_planner.find_nonholomic_path(observer)) {
         return;
     }
@@ -449,6 +475,8 @@ void PathPlanner::planner_loop(VulkanSubmitContext submit_context) {
     while (true) {
         NonholonomicPos start_pos;
         NonholonomicPos goal_pos;
+        ReferencePathMode reference_path_mode;
+        GoalConnectionMode goal_connection_mode;
         uint64_t request_id;
 
         {
@@ -462,6 +490,8 @@ void PathPlanner::planner_loop(VulkanSubmitContext submit_context) {
 
             start_pos = m_requested_start;
             goal_pos = m_requested_goal;
+            reference_path_mode = m_requested_reference_path_mode;
+            goal_connection_mode = m_requested_goal_connection_mode;
             request_id = m_replan_request_count.load();
             m_replan_requested = false;
         }
@@ -469,7 +499,14 @@ void PathPlanner::planner_loop(VulkanSubmitContext submit_context) {
         m_replan_start_count++;
         m_is_planning = true;
         try {
-            plan_path(submit_context, start_pos, goal_pos, request_id);
+            plan_path(
+                submit_context,
+                start_pos,
+                goal_pos,
+                reference_path_mode,
+                goal_connection_mode,
+                request_id
+            );
         } catch (const std::exception& error) {
             publish_error(request_id, error.what());
         } catch (...) {

@@ -3,7 +3,9 @@
 #include "../../autopilot/vehicle_geometry.h"
 #include "../a_star_structures.h"
 
+#include <cstddef>
 #include <cstdint>
+#include <span>
 #include <vector>
 
 #include <glm/vec3.hpp>
@@ -21,6 +23,12 @@ public:
         std::vector<NonholonomicPos> path;
         std::vector<glm::ivec3> ground_positions;
         bool is_passible = false;
+        std::size_t checked_sample_count = 0;
+
+        [[nodiscard]]
+        std::span<const NonholonomicPos> checked_prefix() const {
+            return std::span<const NonholonomicPos>(path).first(checked_sample_count);
+        }
     };
 
     Footprint(
@@ -45,12 +53,19 @@ public:
         int max_y_diff = 2,
         bool allow_flying_over_precepices = true
     );
+    /*
+        On success the checked prefix contains the entire adjusted path. On failure it is
+        empty unless trace_rejection is set. In that case it ends before the first failed
+        sample or connecting segment, using the same terrain and footprint checks.
+        The prefix is valid until the result's path is moved or mutated.
+    */
     PathResult evaluate_path(
         const std::vector<NonholonomicPos>& path,
         int max_step_up = 1,
         int max_drop = 1,
         int max_y_diff = 2,
-        bool allow_flying_over_precepices = true
+        bool allow_flying_over_precepices = true,
+        bool trace_rejection = false
     );
     std::vector<glm::vec3> sample_raw_positions(const NonholonomicPos& rear_axle_pos) const;
 
@@ -59,6 +74,13 @@ public:
     uint32_t vertical_inflation_size() const;
 
 private:
+    std::size_t checked_prefix_length(
+        std::span<const NonholonomicPos> path,
+        int max_step_up,
+        int max_drop,
+        int max_y_diff,
+        bool allow_flying_over_precepices);
+
     VehicleGeometry m_vehicle_geometry;
     uint32_t m_sample_count = 5;
     uint32_t m_horizontal_inflation_size = 0;

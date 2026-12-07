@@ -15,7 +15,12 @@ namespace planner_benchmark {
     */
     class PresetRunner {
     public:
-        PresetRunner();
+        enum class GoalAcceptance {
+            tolerance,
+            exact
+        };
+
+        explicit PresetRunner(GoalAcceptance goal_acceptance = GoalAcceptance::tolerance);
 
         void load(const planner_test_scene::Scene& scene);
 
@@ -30,14 +35,17 @@ namespace planner_benchmark {
         [[nodiscard]]
         PathPlanner::PathPlannerResult plan(
             const planner_test_scene::Pose& start,
-            const planner_test_scene::Pose& goal);
+            const planner_test_scene::Pose& goal,
+            ReferencePathMode mode = ReferencePathMode::unimpended,
+            GoalConnectionMode connection = GoalConnectionMode::normal);
 
     private:
         struct Worker {
             Worker(
                 terrain_test::VoxelGridFixture& fixture,
                 const VehicleGeometry& vehicle,
-                VulkanSubmitContext submit);
+                VulkanSubmitContext submit,
+                GoalAcceptance goal_acceptance);
 
             PathIntersectionDetector detector;
             PathPlanner planner;

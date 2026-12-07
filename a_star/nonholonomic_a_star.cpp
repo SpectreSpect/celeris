@@ -612,16 +612,16 @@ std::vector<glm::ivec3> NonholonomicAStar::find_unimpended_points(
 }
 
 std::vector<NonholonomicPos> NonholonomicAStar::prepare_unimpended_points(
-    const std::vector<glm::ivec3>& unimpended_points,
+    std::span<const glm::ivec3> reference_points,
     NonholonomicPos start_pos,
     NonholonomicPos end_pos)
 {
     LOG_METHOD();
 
     std::vector<NonholonomicPos> unimpended_path;
-    unimpended_path.reserve(unimpended_points.size());
+    unimpended_path.reserve(reference_points.size());
 
-    for (const glm::ivec3& point : unimpended_points) {
+    for (const glm::ivec3& point : reference_points) {
         NonholonomicPos unimpended_pos;
         unimpended_pos.pos = m_grid->voxel_center_world_pos(point);
         unimpended_pos.theta = start_pos.theta;
@@ -650,7 +650,9 @@ void NonholonomicAStar::initialize(
     VulkanSubmitContext& submit_context,
     NonholonomicPos start_pos,
     NonholonomicPos end_pos,
-    SearchObserver* observer)
+    SearchObserver* observer,
+    ReferencePathMode reference_path_mode,
+    GoalConnectionMode goal_connection_mode)
 {
     LOG_METHOD();
     m_initialize_time = AvgTimer();
@@ -662,6 +664,7 @@ void NonholonomicAStar::initialize(
     m_state = NonholonomicAStarState();
     m_grid->clear_cache();
     m_selected_trace.clear();
+    m_state.goal_connection_mode = goal_connection_mode;
     m_state.reeds_shepp_shot_requested = m_params.force_reeds_shepp_shot;
 
     if (m_params.require_exact_goal && (!ground_endpoint(start_pos) || !ground_endpoint(end_pos))) {
@@ -707,11 +710,20 @@ void NonholonomicAStar::initialize(
         end_pos.theta = theta;
     }
 
-    m_unimpended_path_time.start();
-    std::vector<glm::ivec3> unimpended_points = find_unimpended_points(submit_context, m_state.plain_astar_path);
-    m_unimpended_path_time.end();
+    std::vector<glm::ivec3> shortcut_points;
+    std::span<const glm::ivec3> reference_points = m_state.plain_astar_path.path;
+    if (reference_path_mode == ReferencePathMode::unimpended) {
+        m_unimpended_path_time.start();
+        shortcut_points = find_unimpended_points(submit_context, m_state.plain_astar_path);
+        m_unimpended_path_time.end();
+        reference_points = shortcut_points;
+    }
 
-    m_state.unimpended_astar_positions = prepare_unimpended_points(unimpended_points, start_pos, end_pos);
+    m_state.unimpended_astar_positions = prepare_unimpended_points(
+        reference_points,
+        start_pos,
+        end_pos
+    );
 
     const float desired_distance_from_last = 5.0f;
     const float min_segment_length = 2.0f;
@@ -780,6 +792,12 @@ void NonholonomicAStar::initialize(
     for (int i = (int)m_state.dubins_segment_lengths.size() - 1; i >= 0; --i) {
         cur += m_state.dubins_segment_lengths[i];
         m_state.dubins_distance_to_end[i] = cur; 
+    }
+
+    if (observer && !observer->reference_waypoints_ready(m_state.unimpended_astar_positions)) {
+        m_state.termination = SearchTermination::cancelled;
+        m_initialize_time.end();
+        return;
     }
 
     NonholonomicAStarCell start_cell;
@@ -912,11 +930,12 @@ bool NonholonomicAStar::try_reeds_shepp_shot(
             m_params.max_step_up,
             m_params.max_drop,
             m_params.max_y_diff,
-            m_params.allow_flying_over_precipices
+            m_params.allow_flying_over_precipices,
+            m_params.max_motion_trace_segments > 0
         );
 
         if (!footprint_path.is_passible) {
-            record_motion(start, footprint_path.path, MotionTraceKind::blocked);
+            record_motion(start, footprint_path.checked_prefix(), MotionTraceKind::blocked);
             continue;
         }
 
@@ -1022,7 +1041,9 @@ bool NonholonomicAStar::find_nonholomic_path_step() {
     const bool periodic_shot = m_params.use_reed_shepps_fallback &&
         (!m_params.require_exact_goal || m_state.counter != 0) &&
         shot_interval > 0 && m_state.counter % shot_interval == 0;
-    if (near_goal || periodic_shot || m_state.reeds_shepp_shot_requested) {
+    const bool early_shot = m_state.goal_connection_mode == GoalConnectionMode::normal &&
+        (periodic_shot || m_state.reeds_shepp_shot_requested);
+    if (near_goal || early_shot) {
         m_state.reeds_shepp_shot_requested = false;
         std::optional<NonholonomicPos> previous;
         if (!cur_cell.no_parent) {
@@ -1049,10 +1070,13 @@ bool NonholonomicAStar::find_nonholomic_path_step() {
                 m_params.max_step_up,
                 m_params.max_drop,
                 m_params.max_y_diff,
-                m_params.allow_flying_over_precipices
+                m_params.allow_flying_over_precipices,
+                m_params.max_motion_trace_segments > 0
             );
             if (!footprint_path.is_passible) {
-                record_motion(cur_cell.pos, footprint_path.path, MotionTraceKind::blocked);
+                record_motion(
+                    cur_cell.pos, footprint_path.checked_prefix(), MotionTraceKind::blocked
+                );
                 continue;
             }
 

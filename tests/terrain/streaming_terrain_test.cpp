@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <iostream>
 #include <map>
+#include <numbers>
 #include <optional>
 #include <set>
 #include <span>
@@ -16,6 +17,7 @@
 
 #include "autopilot/path_planner.h"
 #include "autopilot/planner_test_scene.h"
+#include "benchmarks/planner/path_metrics.h"
 #include "benchmarks/planner/preset_runner.h"
 #include "camera/camera.h"
 #include "math_utils.h"
@@ -658,6 +660,53 @@ namespace {
         require(state.motion_trace.segments.size() == size, "Drew a stale or duplicate entry");
     }
 
+    void check_rejected_motion_prefix() {
+        VoxelGridFixture fixture(terrain_test::test_grid_desc());
+        auto& engine = fixture.engine();
+        auto& grid = fixture.grid();
+        Camera camera({0, 4, 0});
+        constexpr std::array pillars{terrain::Pillar{0, 0, 4}};
+        grid.update_flat_terrain(fixture.window(), camera, pillars);
+        OccupancyGrid3D occupancy(
+            engine.physical_device(), engine.device(), grid, fixture.compute()
+        );
+        const VehicleGeometry vehicle{.size = {1.8f, 1.8f, 4.0f}, .rear_axle_from_rear = 0.8f};
+        Footprint footprint(occupancy, vehicle, 5, 0, 0);
+
+        const std::vector<NonholonomicPos> across_block{
+            {.pos = {-6.5f, 0, 0.5f}},
+            {.pos = {-5.5f, 0, 0.5f}},
+            {.pos = {-4.5f, 0, 0.5f}},
+            {.pos = {-1.5f, 0, 0.5f}},
+            {.pos = {0.5f, 0, 0.5f}},
+            {.pos = {3.5f, 0, 0.5f}},
+            {.pos = {6.5f, 0, 0.5f}}
+        };
+        const auto untraced = footprint.evaluate_path(across_block, 1, 1, 2, false);
+        const auto traced = footprint.evaluate_path(across_block, 1, 1, 2, false, true);
+        require(!traced.is_passible && !untraced.is_passible, "A path crossed a solid block");
+        require(untraced.checked_prefix().empty(), "Collected an unrequested rejection trace");
+        require(
+            traced.checked_prefix().size() == 3 &&
+                traced.checked_prefix().back().pos == across_block[2].pos,
+            "The trace reached the block after the footprint had already failed"
+        );
+
+        const std::vector<NonholonomicPos> body_contact(
+            across_block.begin(), across_block.begin() + 4
+        );
+        const auto body = footprint.evaluate_path(body_contact, 1, 1, 2, false, true);
+        require(!body.is_passible, "Vehicle nose crossed a block while the axle was clear");
+        require(body.checked_prefix().size() == 3, "The trace included the rejected footprint");
+
+        const std::vector<NonholonomicPos> skipped_block{
+            across_block[0], across_block[2], across_block[5], across_block[6]
+        };
+        const auto segment = footprint.evaluate_path(skipped_block, 1, 1, 2, false, true);
+        require(!segment.is_passible, "The segment checker missed a block between poses");
+        require(segment.checked_prefix().size() == 2, "The trace included a blocked segment");
+    }
+
     void check_expansion_trace() {
         VoxelGridFixture fixture(terrain_test::test_grid_desc());
         auto& engine = fixture.engine();
@@ -736,6 +785,7 @@ namespace {
     struct ObservedSearch {
         std::vector<TracedMotionSegment> segments;
         std::optional<std::vector<glm::ivec3>> reference;
+        std::optional<std::vector<NonholonomicPos>> reference_waypoints;
         std::uint64_t expansions = 0;
         bool finished = false;
 
@@ -748,6 +798,10 @@ namespace {
             if (update.reference_path) {
                 require(!reference, "Delivered the reference path more than once");
                 reference = std::move(update.reference_path);
+            }
+            if (update.reference_waypoints) {
+                require(!reference_waypoints, "Delivered the reference waypoints more than once");
+                reference_waypoints = std::move(update.reference_waypoints);
             }
             segments.insert(segments.end(), update.segments.begin(), update.segments.end());
         }
@@ -801,6 +855,10 @@ namespace {
             }
         }
         require(live.reference && !live.reference->empty(), "Live search omitted the A* reference");
+        require(
+            live.reference_waypoints && !live.reference_waypoints->empty(),
+            "Live search omitted the prepared waypoints"
+        );
     }
 
     PathPlanner::PathPlannerResult check_live_search(
@@ -838,10 +896,22 @@ namespace {
         );
 
         const auto extra = planner.take_search_progress(id);
-        require(extra.segments.empty() && !extra.reference_path, "Replayed already consumed work");
+        require(
+            extra.segments.empty() && !extra.reference_path && !extra.reference_waypoints,
+            "Replayed already consumed work"
+        );
         auto result = read_result(planner, id);
         require(result.expanded_states == live.expansions, "Final expansion count disagrees");
         require(result.termination == SearchTermination::found, "Missing successful termination");
+        const auto& waypoints = *live.reference_waypoints;
+        require(waypoints.size() == result.unimpended_path.size(), "Live waypoint count differs");
+        for (std::size_t i = 0; i < waypoints.size(); ++i) {
+            const auto& final_waypoint = result.unimpended_path[i];
+            require(
+                waypoints[i].pos == final_waypoint.pos && waypoints[i].theta == final_waypoint.theta,
+                "Live and final prepared waypoints differ"
+            );
+        }
         check_final_trace(live, result);
         return result;
     }
@@ -1064,16 +1134,96 @@ namespace {
         }
     }
 
+    void check_right_angle_clearance(
+        const planner_test_scene::Choice& choice,
+        const planner_test_scene::Scene& scene,
+        const VehicleGeometry& vehicle)
+    {
+        constexpr double radius = 6.5;
+        constexpr int arc_intervals = 64;
+        constexpr auto planner = NonholonomicAStar::NonholonomicAStarDesc{};
+        const double wheelbase = vehicle.front_axle_from_rear - vehicle.rear_axle_from_rear;
+        require_preset(
+            radius >= wheelbase / std::tan(planner.max_steer),
+            "The control turn exceeds the steering limit",
+            choice.name
+        );
+
+        using planner_benchmark::PathPoint;
+        using planner_benchmark::Pose;
+        const Pose start{scene.start.position, scene.start.heading};
+        const Pose goal{scene.goal.position, scene.goal.heading};
+        const glm::dvec2 center(goal.position.x - radius, start.position.y + radius);
+        require_preset(
+            start.position.x < center.x && goal.position.y > center.y,
+            "The control turn's tangent points fall outside the approach or departure",
+            choice.name
+        );
+        std::vector<PathPoint> path{{start, 1}};
+        for (int i = 0; i <= arc_intervals; ++i) {
+            const double yaw = i * (std::numbers::pi_v<double> / 2.0) / arc_intervals;
+            const auto point = center + radius * glm::dvec2(std::sin(yaw), -std::cos(yaw));
+            path.push_back({{point, yaw}, 1});
+        }
+        path.push_back({goal, 1});
+        const auto metrics = planner_benchmark::measure_path(
+            path, start, goal, vehicle, scene.pillars, planner_test_scene::voxel_size
+        );
+        require_preset(
+            metrics.min_clearance_m && *metrics.min_clearance_m > 0.1 && metrics.collision_free,
+            "The control turn does not leave enough body clearance",
+            choice.name
+        );
+    }
+
+    void check_reference_comparison(
+        planner_benchmark::PresetRunner& runner,
+        const planner_test_scene::Choice& choice,
+        const planner_test_scene::Scene& scene,
+        const PathPlanner::PathPlannerResult& unimpended)
+    {
+        const auto raw = runner.plan(scene.start, scene.goal, ReferencePathMode::raw_a_star);
+        require_preset(raw.error.empty(), "Raw reference mode returned a planner error", choice.name);
+        require_preset(
+            raw.plain_astar_path.path == unimpended.plain_astar_path.path,
+            "Changing reference mode changed the initial A* route",
+            choice.name
+        );
+        require_preset(
+            !raw.plain_astar_path.path.empty() &&
+                raw.unimpended_path.size() == raw.plain_astar_path.path.size() &&
+                raw.unimpended_path_time_ms == 0.0f,
+            "Raw reference mode did not retain the original points",
+            choice.name
+        );
+        require_preset(
+            !unimpended.unimpended_path.empty() &&
+                unimpended.unimpended_path.size() < raw.unimpended_path.size(),
+            "Unimpended reference mode did not reduce the waypoint count",
+            choice.name
+        );
+    }
+
     void check_flat_planner_presets() {
-        planner_benchmark::PresetRunner runner;
+        using GoalAcceptance = planner_benchmark::PresetRunner::GoalAcceptance;
+        planner_benchmark::PresetRunner runner(GoalAcceptance::exact);
         std::string failures;
         for (const auto& group : planner_test_scene::groups()) {
             for (const auto& choice : group.scenes) {
+                if (choice.preset == planner_test_scene::Preset::guide_corner) {
+                    continue;
+                }
                 const auto scene = planner_test_scene::make(choice.preset);
                 runner.load(scene);
                 const auto result = runner.plan(scene.start, scene.goal);
                 try {
                     check_preset_route(choice, scene, result, runner.vehicle());
+                    if (planner_test_scene::is_right_angle_turn(choice.preset)) {
+                        check_right_angle_clearance(choice, scene, runner.vehicle());
+                    }
+                    if (choice.preset == planner_test_scene::Preset::right_angle_standard) {
+                        check_reference_comparison(runner, choice, scene, result);
+                    }
                 } catch (const std::runtime_error& error) {
                     failures += std::string(error.what()) + '\n';
                 }
@@ -1082,6 +1232,79 @@ namespace {
         if (!failures.empty()) {
             throw std::runtime_error(failures);
         }
+    }
+
+    void check_near_goal_connection_policy() {
+        using planner_test_scene::Preset;
+        planner_benchmark::PresetRunner runner;
+        const auto scene = planner_test_scene::make(Preset::open_area);
+        runner.load(scene);
+
+        const auto normal = runner.plan(scene.start, scene.goal);
+        require_preset(
+            normal.termination == SearchTermination::found && normal.expanded_states == 0,
+            "The normal policy should connect directly across the empty scene",
+            "Open area"
+        );
+
+        const auto near_goal = runner.plan(
+            scene.start,
+            scene.goal,
+            ReferencePathMode::unimpended,
+            GoalConnectionMode::near_goal_only
+        );
+        require_preset(
+            near_goal.termination == SearchTermination::found && near_goal.expanded_states > 0,
+            "The near-goal policy should search before accepting a route",
+            "Open area"
+        );
+
+        const auto restored = runner.plan(scene.start, scene.goal);
+        require_preset(
+            restored.termination == SearchTermination::found && restored.expanded_states == 0,
+            "The near-goal policy should only apply to its own request",
+            "Open area"
+        );
+    }
+
+    void check_guide_comparison_corner() {
+        using planner_test_scene::Preset;
+        planner_benchmark::PresetRunner runner;
+        const auto scene = planner_test_scene::make(Preset::guide_corner);
+        const auto& choice = planner_test_scene::choice(Preset::guide_corner);
+        runner.load(scene);
+
+        const auto unimpended = runner.plan(
+            scene.start,
+            scene.goal,
+            ReferencePathMode::unimpended,
+            GoalConnectionMode::near_goal_only
+        );
+        const auto raw = runner.plan(
+            scene.start,
+            scene.goal,
+            ReferencePathMode::raw_a_star,
+            GoalConnectionMode::near_goal_only
+        );
+        for (const auto* result : {&unimpended, &raw}) {
+            require_preset(
+                result->termination == SearchTermination::found &&
+                    !result->nonholonomic_astar_path.empty(),
+                "Both reference modes must reach the goal",
+                choice.name
+            );
+            check_sampled_body_clearance(
+                result->nonholonomic_astar_path,
+                scene.pillars,
+                runner.vehicle(),
+                choice.name
+            );
+        }
+        require_preset(
+            unimpended.expanded_states > 0 && raw.expanded_states > unimpended.expanded_states,
+            "The raw guide should expand more states than the unimpended guide",
+            choice.name
+        );
     }
 }
 
@@ -1094,9 +1317,12 @@ int main() {
         check_terrain_view_preserves_residency();
         check_slope_obstacles();
         check_gpu_guide_rejects_blocked_ascent();
+        check_rejected_motion_prefix();
         check_expansion_trace();
         check_terrain_path_planning();
         check_flat_planner_presets();
+        check_near_goal_connection_policy();
+        check_guide_comparison_corner();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

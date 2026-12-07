@@ -5,6 +5,8 @@
 
 #include <glm/vec3.hpp>
 
+#include "../a_star/goal_connection_mode.h"
+#include "../a_star/reference_path_mode.h"
 #include "../autopilot/planner_test_scene.h"
 #include "../voxel_grid_vulkan/terrain/perlin_terrain.h"
 
@@ -15,6 +17,8 @@ public:
         bool has_goal;
         bool busy;
         const char* status;
+        ReferencePathMode reference_mode = ReferencePathMode::unimpended;
+        GoalConnectionMode goal_connection_mode = GoalConnectionMode::normal;
     };
 
     struct SceneChange {
@@ -28,6 +32,8 @@ public:
         std::optional<uint32_t> search_speed;
         std::optional<SceneChange> scene_change;
         std::optional<int> pillar_height;
+        std::optional<ReferencePathMode> reference_mode;
+        std::optional<GoalConnectionMode> goal_connection_mode;
     };
 
     [[nodiscard]]

@@ -23,7 +23,6 @@ namespace {
         search.allow_flying_over_precipices = false;
         search.track_explored_paths = false;
         search.max_motion_trace_segments = 300'000;
-        search.require_exact_goal = true;
         search.use_reed_shepps_fallback = true;
         return desc;
     }
@@ -86,6 +85,11 @@ void TerrainPathDemo::select_test_scene(std::optional<planner_test_scene::Preset
     if (busy()) {
         return;
     }
+    m_goal_connection_mode = GoalConnectionMode::normal;
+    if (preset && planner_test_scene::is_right_angle_turn(*preset)) {
+        m_goal_connection_mode = GoalConnectionMode::near_goal_only;
+    }
+
     if (preset) {
         m_test_scene = ActiveScene{*preset, planner_test_scene::make(*preset)};
         m_start = world_marker(m_test_scene->scene.start);
@@ -207,6 +211,34 @@ bool TerrainPathDemo::is_loaded(const NonholonomicPos& pose, const Camera& camer
         m_grid.params().render_distance;
 }
 
+ReferencePathMode TerrainPathDemo::reference_path_mode() const noexcept {
+    return m_reference_path_mode;
+}
+
+void TerrainPathDemo::set_reference_path_mode(ReferencePathMode mode) {
+    if (busy() || m_reference_path_mode == mode) {
+        return;
+    }
+    m_reference_path_mode = mode;
+    if (m_has_result) {
+        clear_result("Reference changed. Build the route again.");
+    }
+}
+
+GoalConnectionMode TerrainPathDemo::goal_connection_mode() const noexcept {
+    return m_goal_connection_mode;
+}
+
+void TerrainPathDemo::set_goal_connection_mode(GoalConnectionMode mode) {
+    if (busy() || m_goal_connection_mode == mode) {
+        return;
+    }
+    m_goal_connection_mode = mode;
+    if (m_has_result) {
+        clear_result("Goal connection mode changed. Build the route again.");
+    }
+}
+
 bool TerrainPathDemo::build_path(const Camera& camera) {
     if (busy() || !m_start || !m_goal) {
         return false;
@@ -223,8 +255,14 @@ bool TerrainPathDemo::build_path(const Camera& camera) {
     m_has_result = false;
     m_status = "Preparing the search...";
     const auto previous_result = m_planner.request_result_generation();
+    const auto request_id = m_planner.request_path_replan(
+        start,
+        goal,
+        m_reference_path_mode,
+        m_goal_connection_mode
+    );
     m_active_search = ActiveSearch{
-        m_planner.request_path_replan(start, goal),
+        request_id,
         previous_result,
         m_render_origin
     };
@@ -251,12 +289,18 @@ void TerrainPathDemo::poll_result() {
     }
 
     const auto progress = m_planner.take_search_progress(search.request_id);
-    if (progress.request_id != search.request_id ||
-        (!progress.reference_path && progress.expanded_states == 0 && progress.segments.empty())) {
+    if (progress.request_id != search.request_id) {
+        return;
+    }
+    if (!progress.reference_path && !progress.reference_waypoints &&
+        progress.expanded_states == 0 && progress.segments.empty()) {
         return;
     }
     if (progress.reference_path) {
         m_overlay.set_guide_path(*progress.reference_path);
+    }
+    if (progress.reference_waypoints) {
+        m_overlay.set_reference_waypoints(*progress.reference_waypoints);
     }
     if (!progress.segments.empty()) {
         m_overlay.append_motion_trace(progress.segments);
@@ -272,12 +316,12 @@ void TerrainPathDemo::poll_result() {
 
 void TerrainPathDemo::show_result(const PathPlanner::PathPlannerResult& result, glm::dvec2 origin) {
     m_has_result = true;
+    m_overlay.set_result(result, origin);
     if (!result.error.empty()) {
         m_status = result.error;
         return;
     }
 
-    m_overlay.set_result(result, origin);
     m_status = result.nonholonomic_astar_path.empty()
         ? "No route found to the goal with the requested heading."
         : "Route ready.";

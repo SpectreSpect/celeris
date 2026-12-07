@@ -18,7 +18,9 @@
 #include "footprint/footprint.h"
 #include "../utils/avg_timer.h"
 #include "a_star_structures.h"
+#include "goal_connection_mode.h"
 #include "motion_trace.h"
+#include "reference_path_mode.h"
 #include "../math_utils.h"
 #include "a_star.h"
 
@@ -91,6 +93,7 @@ public:
         std::vector<float> dubins_segment_lengths;
         std::vector<float> dubins_distance_to_end;
         uint64_t counter = 0;
+        GoalConnectionMode goal_connection_mode = GoalConnectionMode::normal;
         bool reeds_shepp_shot_requested = false;
         SearchTermination termination = SearchTermination::not_finished;
     };
@@ -103,6 +106,11 @@ public:
 
         // Called once after plain A*. An empty reference is valid.
         virtual bool reference_path_ready(std::span<const glm::ivec3> path) = 0;
+
+        // Called after preparing the guide, before the first expansion. False requests cancellation.
+        virtual bool reference_waypoints_ready(std::span<const NonholonomicPos>) {
+            return true;
+        }
 
         /*
             Called before the first expansion, after each subsequent expansion, and
@@ -149,16 +157,17 @@ public:
 
     std::vector<glm::ivec3> find_unimpended_points(VulkanSubmitContext& submit_context, const PlainAstarData& astar_path_data);
     std::vector<NonholonomicPos> prepare_unimpended_points(
-        const std::vector<glm::ivec3>& unimpended_points,
+        std::span<const glm::ivec3> reference_points,
         NonholonomicPos start_pos,
-        NonholonomicPos end_pos
-    );
+        NonholonomicPos end_pos);
     
     void initialize(
         VulkanSubmitContext& submit_context,
         NonholonomicPos start_pos,
         NonholonomicPos end_pos,
-        SearchObserver* observer = nullptr);
+        SearchObserver* observer = nullptr,
+        ReferencePathMode reference_path_mode = ReferencePathMode::unimpended,
+        GoalConnectionMode goal_connection_mode = GoalConnectionMode::normal);
     bool find_nonholomic_path_step();
     bool find_nonholomic_path(SearchObserver* observer = nullptr);
     OccupancyGrid3D& occupancy_grid() noexcept;

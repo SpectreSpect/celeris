@@ -47,6 +47,16 @@ public:
     void set_goal(const Camera& camera);
 
     [[nodiscard]]
+    ReferencePathMode reference_path_mode() const noexcept;
+
+    void set_reference_path_mode(ReferencePathMode mode);
+
+    [[nodiscard]]
+    GoalConnectionMode goal_connection_mode() const noexcept;
+
+    void set_goal_connection_mode(GoalConnectionMode mode);
+
+    [[nodiscard]]
     bool build_path(const Camera& camera);
 
     void set_search_speed(uint32_t expansions_per_second);
@@ -109,6 +119,8 @@ private:
     glm::dvec2 m_render_origin{0.0};
     std::optional<Marker> m_start;
     std::optional<Marker> m_goal;
+    ReferencePathMode m_reference_path_mode = ReferencePathMode::unimpended;
+    GoalConnectionMode m_goal_connection_mode = GoalConnectionMode::normal;
     std::optional<ActiveSearch> m_active_search;
     bool m_has_result = false;
     std::string m_status = "Set a start and a goal to build a route.";

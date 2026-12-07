@@ -102,10 +102,28 @@ namespace {
         ImGui::SetItemTooltip("Incoming motion of a state taken from the search queue.");
         ImGui::SameLine();
         ImGui::TextColored({1.0f, 0.84f, 0.12f, 1.0f}, "Yellow  Blocked");
+        ImGui::SetItemTooltip("Checked samples before a blocked move was rejected.");
         ImGui::TextColored({1.0f, 0.25f, 0.23f, 1.0f}, "Red  Forward");
         ImGui::SameLine();
         ImGui::TextColored({0.36f, 0.60f, 1.0f, 1.0f}, "Blue  Reverse");
-        ImGui::TextColored({0.65f, 1.0f, 0.22f, 1.0f}, "Lime  Reference A*");
+        ImGui::TextColored({0.65f, 1.0f, 0.22f, 1.0f}, "Lime  Raw A*");
+        ImGui::SetItemTooltip("The route from the grid search before shortening.");
+        ImGui::SameLine();
+        ImGui::TextColored({0.20f, 1.0f, 0.94f, 1.0f}, "Cyan  Waypoints");
+        ImGui::SetItemTooltip("The reference points supplied to Hybrid A* in this run.");
+    }
+
+    void draw_reference_modes(ReferencePathMode current, TerrainPanel::PlanningActions& actions) {
+        ImGui::TextDisabled("Reference for Hybrid A*");
+        if (ImGui::RadioButton("Unimpended path", current == ReferencePathMode::unimpended)) {
+            actions.reference_mode = ReferencePathMode::unimpended;
+        }
+        ImGui::SetItemTooltip("Use the shortened grid path to guide the next search.");
+        ImGui::SameLine();
+        if (ImGui::RadioButton("Raw A* path", current == ReferencePathMode::raw_a_star)) {
+            actions.reference_mode = ReferencePathMode::raw_a_star;
+        }
+        ImGui::SetItemTooltip("Use the original A* cells to guide the next search.");
     }
 
     void draw_planning_actions(
@@ -124,6 +142,15 @@ namespace {
         if (ImGui::Button("Set goal (2)")) {
             actions.set_goal = true;
         }
+        draw_reference_modes(state.reference_mode, actions);
+        bool early_shots = state.goal_connection_mode == GoalConnectionMode::normal;
+        if (ImGui::Checkbox("Early Reeds-Shepp shots", &early_shots)) {
+            actions.goal_connection_mode = early_shots
+                ? GoalConnectionMode::normal
+                : GoalConnectionMode::near_goal_only;
+        }
+        ImGui::SetItemTooltip("Try a direct connection before entering the goal tolerance.");
+
         ImGui::BeginDisabled(!state.has_start || !state.has_goal);
         if (ImGui::Button("Build path (3)")) {
             actions.build_path = true;

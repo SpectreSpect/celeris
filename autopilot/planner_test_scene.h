@@ -18,7 +18,11 @@ namespace planner_test_scene {
         parallel_parking,
         three_point_turn,
         narrow_passage,
-        sealed_goal
+        sealed_goal,
+        right_angle_standard,
+        right_angle_tight,
+        right_angle_short_approach,
+        guide_corner
     };
 
     inline constexpr float voxel_size = 0.5f;
@@ -39,6 +43,9 @@ namespace planner_test_scene {
 
     [[nodiscard]]
     const Choice& choice(Preset preset);
+
+    [[nodiscard]]
+    bool is_right_angle_turn(Preset preset);
 
     struct Pose {
         glm::dvec2 position; // Absolute X/Z in metres at the rear axle.

@@ -56,6 +56,12 @@ namespace {
         TerrainPathDemo& planning,
         TerrainPanel& panel)
     {
+        if (actions.reference_mode) {
+            planning.set_reference_path_mode(*actions.reference_mode);
+        }
+        if (actions.goal_connection_mode) {
+            planning.set_goal_connection_mode(*actions.goal_connection_mode);
+        }
         if (actions.set_start) {
             planning.set_start(camera);
         }
@@ -135,7 +141,7 @@ int main() {
         materials.descriptor_pool(),
         materials.line_mp,
         sizeof(LineMaterialData),
-        5
+        TerrainRouteOverlay::material_slots
     );
     TerrainRouteOverlay routes(engine, line_quad, line_material, grid.params().voxel_size);
     const auto vehicle = load_vehicle_geometry(
@@ -180,7 +186,14 @@ int main() {
         const auto actions = panel.update(
             elapsed,
             grid.terrain_world_position(camera),
-            {planning.has_start(), planning.has_goal(), planning.busy(), planning.status().c_str()},
+            {
+                .has_start = planning.has_start(),
+                .has_goal = planning.has_goal(),
+                .busy = planning.busy(),
+                .status = planning.status().c_str(),
+                .reference_mode = planning.reference_path_mode(),
+                .goal_connection_mode = planning.goal_connection_mode()
+            },
             planning.test_scene()
         );
         if (actions.search_speed) {

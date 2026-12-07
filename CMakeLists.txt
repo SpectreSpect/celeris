@@ -21,6 +21,7 @@ find_package(yaml-cpp REQUIRED)
 
 include(CTest)
 option(CELERIS_BUILD_GPU_TESTS "Build Vulkan integration tests (require a display)" OFF)
+option(CELERIS_BUILD_SMAC_BENCHMARK "Enable the ROS 2 Nav2 Smac planner in planner_benchmark" OFF)
 
 add_executable(app main.cpp)
 add_library(celeris_runtime OBJECT)
@@ -404,6 +405,26 @@ target_include_directories(planner_benchmark PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
 # The benchmark uses the same shaders and vehicle configuration staged by the app.
 add_dependencies(planner_benchmark app)
 
+if(CELERIS_BUILD_SMAC_BENCHMARK)
+  find_package(ament_cmake REQUIRED CONFIG)
+  find_package(nav2_smac_planner REQUIRED CONFIG)
+  find_package(nav2_costmap_2d REQUIRED CONFIG)
+  find_package(rclcpp REQUIRED CONFIG)
+  find_package(rclcpp_lifecycle REQUIRED CONFIG)
+
+  target_sources(planner_benchmark PRIVATE benchmarks/planner/smac_runner.cpp)
+  target_compile_definitions(planner_benchmark PRIVATE
+    CELERIS_HAS_SMAC_BENCHMARK=1
+    CELERIS_SMAC_VERSION="${nav2_smac_planner_VERSION}"
+  )
+  ament_target_dependencies(planner_benchmark SYSTEM PUBLIC
+    nav2_smac_planner
+    nav2_costmap_2d
+    rclcpp
+    rclcpp_lifecycle
+  )
+endif()
+
 if(BUILD_TESTING)
   add_executable(perlin_terrain_test
     tests/terrain/perlin_terrain_test.cpp
@@ -435,6 +456,7 @@ if(BUILD_TESTING AND CELERIS_BUILD_GPU_TESTS)
   endfunction()
 
   add_voxel_gpu_test(streaming_terrain streaming_terrain_test.cpp)
+  target_link_libraries(streaming_terrain_test PRIVATE planner_path_metrics)
   target_sources(streaming_terrain_test PRIVATE benchmarks/planner/preset_runner.cpp)
   add_voxel_gpu_test(chunk_generation chunk_generation_test.cpp)
 endif()

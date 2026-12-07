@@ -73,7 +73,8 @@ Footprint::PathResult Footprint::evaluate_path(
     int max_step_up,
     int max_drop,
     int max_y_diff,
-    bool allow_flying_over_precepices)
+    bool allow_flying_over_precepices,
+    bool trace_rejection)
 {
     PathResult result;
     result.path = path;
@@ -94,23 +95,88 @@ Footprint::PathResult Footprint::evaluate_path(
             allow_flying_over_precepices);
 
     if (!result.is_passible) {
+        if (trace_rejection) {
+            result.checked_sample_count = checked_prefix_length(
+                path,
+                max_step_up,
+                max_drop,
+                max_y_diff,
+                allow_flying_over_precepices
+            );
+        }
         return result;
     }
 
-    for (const NonholonomicPos& pose : result.path) {
+    for (std::size_t i = 0; i < result.path.size(); ++i) {
         if (!is_passible(
-                pose,
+                result.path[i],
                 max_step_up,
                 max_drop,
                 max_y_diff,
                 allow_flying_over_precepices))
         {
             result.is_passible = false;
+            if (trace_rejection) {
+                result.checked_sample_count = i;
+            }
             return result;
         }
     }
 
+    result.checked_sample_count = result.path.size();
     return result;
+}
+
+std::size_t Footprint::checked_prefix_length(
+    std::span<const NonholonomicPos> path,
+    int max_step_up,
+    int max_drop,
+    int max_y_diff,
+    bool allow_flying_over_precepices)
+{
+    if (path.size() < 2) {
+        return 0;
+    }
+
+    // A terrain failure can mask an earlier failing footprint along the path.
+    // Replay the existing checks in order only when the rejected motion will be drawn.
+    std::vector<glm::ivec3> ground_positions;
+    glm::vec3 previous = path.front().pos;
+    for (std::size_t i = 0; i < path.size(); ++i) {
+        NonholonomicPos pose = path[i];
+        pose.pos.y = previous.y;
+        const bool grounded = m_grid->adjust_to_ground(
+            pose.pos,
+            max_step_up,
+            max_drop,
+            max_y_diff,
+            allow_flying_over_precepices
+        );
+        if (!grounded) {
+            return i;
+        }
+
+        if (i > 0) {
+            ground_positions.clear();
+            const bool connected = m_grid->get_ground_positions(
+                previous,
+                pose.pos,
+                ground_positions,
+                max_step_up,
+                max_drop,
+                max_y_diff,
+                allow_flying_over_precepices
+            );
+            if (!connected) {
+                return i;
+            }
+        }
+        if (!is_passible(pose, max_step_up, max_drop, max_y_diff, allow_flying_over_precepices)) {
+            return i;
+        }
+        previous = pose.pos;
+    }
+    return path.size();
 }
 
 std::vector<glm::vec3> Footprint::sample_raw_positions(const NonholonomicPos& rear_axle_pos) const {
