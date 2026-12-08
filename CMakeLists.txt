@@ -145,6 +145,7 @@ add_executable(app
   autopilot/path_planner.cpp
   autopilot/waypoint_path.cpp
   autopilot/celeris.cpp
+  autopilot/article/test_astar_scenes.cpp
   autopilot/celeris_visualizer.cpp
   autopilot/vehicle_geometry.cpp
   voxel_grid_vulkan/voxel_grid_gpu_debugger.cpp

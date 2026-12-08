@@ -93,6 +93,7 @@
 #include "autopilot/celeris/new_celeris_user_controller.h"
 #include "autopilot/sender_server/control_command_sender/control_command_sender.h"
 #include "autopilot/trajectory/trapezoidal_motion_profile_1d.h"
+#include "autopilot/article/test_astar_scenes.h"
 
 #include <algorithm>
 #include <exception>
@@ -258,46 +259,8 @@ int main() {
         3600
     );
 
-    constexpr uint32_t block_side = 5u;
-    constexpr uint32_t block_voxel_count = block_side * block_side * block_side;
-
-    VulkanBuffer voxel_write_list = VulkanBuffer::create_host_visible_storage_buffer(
-        engine,
-        sizeof(uint32_t) * 4u + sizeof(VoxelWriteGPU) * block_voxel_count
-    );
-
-    VulkanCommandBuffer block_command_buffer(engine.device(), engine.compute_command_pool());
-    {
-        auto scope = block_command_buffer.begin_scope();
-        voxel_grid.set_voxel_block(
-            block_command_buffer,
-            voxel_write_list,
-            glm::ivec3(0, 0, 0),
-            glm::uvec3(block_side),
-            glm::ivec3(0, 98, 255)
-        );
-    }
-
-    VulkanFence block_upload_fence(engine.device());
-    engine.compute_submit(block_command_buffer, &block_upload_fence);
-    block_upload_fence.wait();
-
-    // Apply the placement before queuing the overlapping deletion.
-    voxel_grid.update(window, camera);
-
-    block_command_buffer.reset();
-    {
-        auto scope = block_command_buffer.begin_scope();
-        voxel_grid.delete_voxel_block(
-            block_command_buffer,
-            voxel_write_list,
-            glm::ivec3(1, 3, 3),
-            glm::uvec3(3, 2, 2)
-        );
-    }
-    block_upload_fence.reset();
-    engine.compute_submit(block_command_buffer, &block_upload_fence);
-    block_upload_fence.wait();
+    TestAStarScenes test_astar_scenes(voxel_grid, engine, camera);
+    test_astar_scenes.switch_scene(1);
 
     Renderer renderer(engine, frame_resources);
 
@@ -571,6 +534,7 @@ int main() {
         lighting_system.update(engine.current_frame(), window, camera);
 
         voxel_grid.render_object().visible = celeris_user_controller.show_voxel_grid();
+        test_astar_scenes.switch_scene(new_celeris_user_controller.selected_test_scene_id());
         voxel_grid.update(window, camera);
 
         if (keyboard_input_receiver.on_key_pressed(GLFW_KEY_J)) {

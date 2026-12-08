@@ -32,6 +32,16 @@ void NewCelerisUserController::update(const Camera& camera, KeyboardInputReceive
         place_planner_goal(camera);
     if (keyboard_input_receiver.on_key_pressed(GLFW_KEY_3))
         replan_path();
+
+    if (keyboard_input_receiver.on_key_pressed(GLFW_KEY_F6)) {
+        m_test_scene_index = 0;
+    } else if (keyboard_input_receiver.on_key_pressed(GLFW_KEY_F7)) {
+        m_test_scene_index = 1;
+    }
+}
+
+std::size_t NewCelerisUserController::selected_test_scene_id() const noexcept {
+    return static_cast<std::size_t>(m_test_scene_index) + 1;
 }
 
 void NewCelerisUserController::display_celeris_general_panel(Camera& camera) {
@@ -56,6 +66,8 @@ void NewCelerisUserController::display_voxel_grid_panel() {
     ImGui::Begin("Voxel grid");
 
     ImGui::Checkbox("Show voxel grid", &m_config.show_voxel_grid);
+    static constexpr const char* scene_names[] = {"Blue block", "Orange wall"};
+    ImGui::Combo("Test scene", &m_test_scene_index, scene_names, IM_ARRAYSIZE(scene_names));
 
     ImGui::End();
 }

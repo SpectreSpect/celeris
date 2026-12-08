@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstddef>
+
 #include "../../vulkan_self/logger/logger_header.h"
 
 class KeyboardInputReceiver;
@@ -33,12 +35,14 @@ public:
     void display_voxel_grid_panel();
     void display_path_planner_panel(Camera& camera);
     void display_interface(Camera& camera);
+    std::size_t selected_test_scene_id() const noexcept;
 
 private:
     NewCeleris* m_celeris = nullptr;
     NewCelerisVisualizer* m_celeris_visualizer = nullptr;
 
     NewCelerisUserControllerConfig m_config;
+    int m_test_scene_index = 0;
 
     bool make_pose_from_camera(const Camera& camera, NonholonomicPos& out_pose);
     void place_planner_start(const Camera& camera);
