@@ -71,6 +71,7 @@ public:
     void stop() noexcept;
 
     void request_path_replan(NonholonomicPos start_pos, NonholonomicPos goal_pos);
+    void clear_path();
     bool request_is_path_impended(VulkanSubmitContext& submit_context);
 
     bool request_adjust_to_ground(
@@ -121,6 +122,7 @@ private:
 
     mutable std::mutex m_result_mutex;
     PathPlannerResult m_result;
+    uint64_t m_first_valid_request_id = 0;
 
     std::mutex m_planning_mutex;
     std::mutex m_occupancy_grid_mutex;
@@ -136,6 +138,7 @@ private:
     NonholonomicPos m_requested_goal;
 
     void planner_loop(VulkanSubmitContext submit_context);
-    void plan_path(VulkanSubmitContext& submit_context, NonholonomicPos start_pos, NonholonomicPos goal_pos);
+    void plan_path(
+        VulkanSubmitContext& submit_context, NonholonomicPos start_pos, NonholonomicPos goal_pos, uint64_t request_id);
     std::vector<glm::vec3> current_path_points() const;
 };

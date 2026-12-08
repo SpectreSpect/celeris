@@ -40,6 +40,7 @@ public:
     );
 
     void request_path_replan();
+    void reset_path(const NonholonomicPos& start, const NonholonomicPos& goal);
     void update_start_position(SensorReceiverBlock& sensor_receiver_block);
 
     void set_start(const NonholonomicPos& position);
@@ -68,6 +69,7 @@ private:
 
     NonholonomicPos m_start_position{};
     NonholonomicPos m_goal_position{};
+    bool m_waiting_for_manual_replan = false;
 
     void sync_path_snapshot();
     bool path_replan_required(

@@ -259,9 +259,6 @@ int main() {
         3600
     );
 
-    TestAStarScenes test_astar_scenes(voxel_grid, engine, camera);
-    test_astar_scenes.switch_scene(1);
-
     Renderer renderer(engine, frame_resources);
 
     const float skybox_exposure = 1.8f;
@@ -328,6 +325,8 @@ int main() {
     );
     
     new_celeris.odometry_estimator().set_gravity(glm::vec3(-0.123099f, 9.78485f, -0.69118f)); // simulator
+    TestAStarScenes test_astar_scenes(voxel_grid, engine, camera, new_celeris.global_planner());
+    test_astar_scenes.switch_scene(1);
     new_celeris.start(std::move(planner_submit_context));
 
     NewCelerisVisualizer new_celeris_visualizer(
@@ -516,7 +515,6 @@ int main() {
         
         new_celeris_user_controller.update(camera, keyboard_input_receiver);
         new_celeris.update(compute_submit_context);
-        new_celeris_visualizer.update();
         
         // celeris.update(compute_submit_context);
         // celeris_user_controller.update(delta_time, camera, keyboard_input_receiver, fps_camera_controller);
@@ -535,6 +533,7 @@ int main() {
 
         voxel_grid.render_object().visible = celeris_user_controller.show_voxel_grid();
         test_astar_scenes.switch_scene(new_celeris_user_controller.selected_test_scene_id());
+        new_celeris_visualizer.update();
         voxel_grid.update(window, camera);
 
         if (keyboard_input_receiver.on_key_pressed(GLFW_KEY_J)) {

@@ -60,6 +60,15 @@ void GlobalPlannerBlock::request_path_replan() {
     LOG_METHOD();
 
     m_path_planner.request_path_replan(m_start_position, m_goal_position);
+    m_waiting_for_manual_replan = false;
+}
+
+void GlobalPlannerBlock::reset_path(const NonholonomicPos& start, const NonholonomicPos& goal) {
+    set_start(start);
+    set_goal(goal);
+    m_waiting_for_manual_replan = true;
+    m_path_planner.clear_path();
+    sync_path_snapshot();
 }
 
 void GlobalPlannerBlock::update_start_position(SensorReceiverBlock& sensor_receiver_block) {
@@ -68,7 +77,7 @@ void GlobalPlannerBlock::update_start_position(SensorReceiverBlock& sensor_recei
     logger().check(m_vehicle_geometry, "Vehicle geometry was null");
     logger().check(m_voxel_grid, "Voxel grid was null");
 
-    if (!sensor_receiver_block.has_lidar_transform())
+    if (m_waiting_for_manual_replan || !sensor_receiver_block.has_lidar_transform())
         return;
 
     const Transform& transform = *sensor_receiver_block.lidar_tranform();
@@ -125,7 +134,9 @@ bool GlobalPlannerBlock::path_replan_required(
     VulkanSubmitContext& submit_context, 
     SensorReceiverBlock& sensor_receiver_block) 
 {
-    return 
-        sensor_receiver_block.has_lidar_transform() && 
+    return !m_waiting_for_manual_replan &&
+        sensor_receiver_block.has_lidar_transform() &&
+        !m_path_planner.request_has_pending_replan() &&
+        !m_path_planner.request_is_planning() &&
         m_path_planner.request_is_path_impended(submit_context);
 }

@@ -93,10 +93,21 @@ void PathPlanner::request_path_replan(NonholonomicPos start_pos, NonholonomicPos
         m_requested_start = start_pos;
         m_requested_goal = goal_pos;
         m_replan_requested = true;
-        m_replan_request_count++;
+        ++m_replan_request_count;
     }
 
     m_request_cv.notify_one();
+}
+
+void PathPlanner::clear_path() {
+    std::lock_guard request_lock(m_request_mutex);
+    std::lock_guard result_lock(m_result_mutex);
+
+    m_replan_requested = false;
+    m_first_valid_request_id = m_replan_request_count.load() + 1;
+    const uint64_t generation = m_result.generation + 1;
+    m_result = {};
+    m_result.generation = generation;
 }
 
 bool PathPlanner::request_is_path_impended(VulkanSubmitContext& submit_context) {
@@ -110,7 +121,8 @@ bool PathPlanner::request_is_path_impended(VulkanSubmitContext& submit_context) 
 void PathPlanner::plan_path(
     VulkanSubmitContext& submit_context,
     NonholonomicPos start_pos,
-    NonholonomicPos goal_pos)
+    NonholonomicPos goal_pos,
+    uint64_t request_id)
 {
     LOG_METHOD();
 
@@ -126,6 +138,9 @@ void PathPlanner::plan_path(
 
     {
         std::lock_guard result_lock(m_result_mutex);
+        if (request_id < m_first_valid_request_id) {
+            return;
+        }
         m_result.plain_astar_path = m_planner.state().plain_astar_path;
         m_result.nonholonomic_astar_path = m_planner.state().path;
         m_result.explored_paths = m_planner.state().explored_paths;
@@ -269,6 +284,7 @@ void PathPlanner::planner_loop(VulkanSubmitContext submit_context) {
     while (true) {
         NonholonomicPos start_pos;
         NonholonomicPos goal_pos;
+        uint64_t request_id;
 
         {
             std::unique_lock lock(m_request_mutex);
@@ -281,12 +297,13 @@ void PathPlanner::planner_loop(VulkanSubmitContext submit_context) {
 
             start_pos = m_requested_start;
             goal_pos = m_requested_goal;
+            request_id = m_replan_request_count.load();
+            m_is_planning = true;
             m_replan_requested = false;
         }
 
         m_replan_start_count++;
-        m_is_planning = true;
-        plan_path(submit_context, start_pos, goal_pos);
+        plan_path(submit_context, start_pos, goal_pos, request_id);
         m_is_planning = false;
     }
 }
