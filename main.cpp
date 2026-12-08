@@ -258,8 +258,45 @@ int main() {
         3600
     );
 
-    uint32_t max_write_count = 100000;
-    VulkanBuffer voxel_write_list = VulkanBuffer::create_host_visible_storage_buffer(engine, sizeof(uint32_t) * 4 + sizeof(VoxelWriteGPU) * max_write_count);
+    constexpr int block_side = 5;
+    constexpr uint32_t block_voxel_count = block_side * block_side * block_side;
+    const glm::ivec3 block_origin(0, 0, 0);
+
+    std::vector<VoxelWriteGPU> block_voxels;
+    block_voxels.reserve(block_voxel_count);
+
+    for (int z = 0; z < block_side; ++z) {
+        for (int y = 0; y < block_side; ++y) {
+            for (int x = 0; x < block_side; ++x) {
+                block_voxels.push_back(VoxelWriteGPU{
+                    .world_voxel = glm::ivec4(block_origin + glm::ivec3(x, y, z), 0),
+                    .voxel_data = VoxelDataGPU(
+                        1u,
+                        VOXEL_VISABILITY_FLAG_BIT,
+                        glm::ivec3(0, 98, 255)
+                    ),
+                    .set_flags = OVERWRITE_BIT
+                });
+            }
+        }
+    }
+
+    VulkanBuffer voxel_write_list = VulkanBuffer::create_host_visible_storage_buffer(
+        engine,
+        sizeof(uint32_t) * 4u + sizeof(VoxelWriteGPU) * block_voxel_count
+    );
+    voxel_write_list.upload_scalar<uint32_t>(block_voxel_count, 0u);
+    voxel_write_list.upload(block_voxels, sizeof(uint32_t) * 4u);
+
+    VulkanCommandBuffer block_command_buffer(engine.device(), engine.compute_command_pool());
+    {
+        auto scope = block_command_buffer.begin_scope();
+        voxel_grid.set_voxels(block_command_buffer, voxel_write_list);
+    }
+
+    VulkanFence block_upload_fence(engine.device());
+    engine.compute_submit(block_command_buffer, &block_upload_fence);
+    block_upload_fence.wait();
 
     Renderer renderer(engine, frame_resources);
 
