@@ -1,5 +1,6 @@
 #include "new_celeris_user_controller.h"
 
+#include "../article/test_astar_scenes.h"
 #include "../../vulkan_self/keyboard_input_receiver.h"
 #include "../../voxel_grid_vulkan/voxel_grid.h"
 #include "../../a_star/a_star_structures.h"
@@ -66,8 +67,9 @@ void NewCelerisUserController::display_voxel_grid_panel() {
     ImGui::Begin("Voxel grid");
 
     ImGui::Checkbox("Show voxel grid", &m_config.show_voxel_grid);
-    static constexpr const char* scene_names[] = {"Blue block", "Orange wall"};
-    ImGui::Combo("Test scene", &m_test_scene_index, scene_names, IM_ARRAYSIZE(scene_names));
+    ImGui::Combo("Test scene", &m_test_scene_index,
+        [](void*, int index) { return TestAStarScenes::scene_name(index + 1); },
+        nullptr, static_cast<int>(TestAStarScenes::scene_count));
 
     ImGui::End();
 }

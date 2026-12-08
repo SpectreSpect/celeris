@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstddef>
+#include <vector>
 #include <glm/glm.hpp>
 
 #include "../../a_star/a_star_structures.h"
@@ -27,17 +28,24 @@ public:
 
     TestAStarScenes(VoxelGrid& voxel_grid, VulkanEngine& engine, Camera& camera, GlobalPlannerBlock& planner);
 
-    // Scene 1 is the blue block. Scene 2 is the orange wall.
+    static constexpr std::size_t scene_count = 7;
+    static const char* scene_name(std::size_t scene_id);
     void switch_scene(std::size_t scene_id);
 
 private:
     struct Scene {
-        SceneBlock block;
+        const char* name;
+        // Keep benchmark routes clear of inflation left by walls from other courses.
+        glm::ivec3 origin;
+        std::vector<SceneBlock> blocks;
+        // Poses are relative to the course origin, in voxel units.
         NonholonomicPos start;
         NonholonomicPos goal;
     };
 
-    static const std::array<Scene, 2> scenes;
+    static SceneBlock wall_along_x(int x, int z, uint32_t length);
+    static SceneBlock wall_along_z(int x, int z, uint32_t length);
+    static const std::array<Scene, scene_count> scenes;
     static const VkDeviceSize write_list_size;
 
     VoxelGrid& m_voxel_grid;
