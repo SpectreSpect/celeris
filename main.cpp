@@ -342,7 +342,7 @@ int main() {
         new_celeris,
         new_celeris_visualizer,
         NewCelerisUserController::NewCelerisUserControllerConfig{
-            // .show_gazelle_next = false
+            .show_gazelle_next = false
         }
     );
 
@@ -445,15 +445,15 @@ int main() {
     Scene scene;
 
     scene.add(skybox);
-    scene.add(start_sphere);
-    scene.add(goal_sphere);
-    scene.add(action_sphere);
+    // scene.add(start_sphere);
+    // scene.add(goal_sphere);
+    // scene.add(action_sphere);
     // scene.add(celeris_visualizer);
     // // scene.add(test_gazelle_next);
     // scene.add(voxel_grid.render_object());
     
-    // scene.add(voxel_grid);
-    // scene.add(new_celeris_visualizer);
+    scene.add(voxel_grid);
+    scene.add(new_celeris_visualizer);
 
     // scene.add(quad_object);
     // scene.add(mcp_visualizer);
