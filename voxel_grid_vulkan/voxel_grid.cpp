@@ -1490,6 +1490,27 @@ void VoxelGrid::set_voxel_block(
     const glm::uvec3& size,
     const glm::ivec3& color)
 {
+    write_voxel_block(command_buffer, voxel_write_list, position, size,
+                      VoxelDataGPU(1u, VOXEL_VISABILITY_FLAG_BIT, color));
+}
+
+void VoxelGrid::delete_voxel_block(
+    VulkanCommandBuffer& command_buffer,
+    VulkanBuffer& voxel_write_list,
+    const glm::ivec3& position,
+    const glm::uvec3& size)
+{
+    write_voxel_block(command_buffer, voxel_write_list, position, size,
+                      VoxelDataGPU(0u, VOXEL_EASY_OVERWRITE_FLAG_BIT, glm::ivec3(0)));
+}
+
+void VoxelGrid::write_voxel_block(
+    VulkanCommandBuffer& command_buffer,
+    VulkanBuffer& voxel_write_list,
+    const glm::ivec3& position,
+    const glm::uvec3& size,
+    VoxelDataGPU voxel_data)
+{
     uint32_t voxel_count = 1u;
     for (uint32_t dimension : {size.x, size.y, size.z}) {
         if (dimension != 0u &&
@@ -1518,11 +1539,7 @@ void VoxelGrid::set_voxel_block(
                         position + glm::ivec3(x, y, z),
                         0
                     ),
-                    .voxel_data = VoxelDataGPU(
-                        1u,
-                        VOXEL_VISABILITY_FLAG_BIT,
-                        color
-                    ),
+                    .voxel_data = voxel_data,
                     .set_flags = OVERWRITE_BIT
                 });
             }

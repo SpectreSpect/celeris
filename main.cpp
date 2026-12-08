@@ -282,6 +282,23 @@ int main() {
     engine.compute_submit(block_command_buffer, &block_upload_fence);
     block_upload_fence.wait();
 
+    // Apply the placement before queuing the overlapping deletion.
+    voxel_grid.update(window, camera);
+
+    block_command_buffer.reset();
+    {
+        auto scope = block_command_buffer.begin_scope();
+        voxel_grid.delete_voxel_block(
+            block_command_buffer,
+            voxel_write_list,
+            glm::ivec3(1, 3, 3),
+            glm::uvec3(3, 2, 2)
+        );
+    }
+    block_upload_fence.reset();
+    engine.compute_submit(block_command_buffer, &block_upload_fence);
+    block_upload_fence.wait();
+
     Renderer renderer(engine, frame_resources);
 
     const float skybox_exposure = 1.8f;

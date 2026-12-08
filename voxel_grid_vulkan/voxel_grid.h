@@ -242,6 +242,11 @@ public:
         const glm::ivec3& position,
         const glm::uvec3& size,
         const glm::ivec3& color);
+    void delete_voxel_block(
+        VulkanCommandBuffer& command_buffer,
+        VulkanBuffer& voxel_write_list,
+        const glm::ivec3& position,
+        const glm::uvec3& size);
     void set_render_distance(float value);
     void set_inflated_voxel_debug_display(
         uint32_t display_inflated_voxels,
@@ -327,6 +332,12 @@ private:
 private:
     uint64_t vox_per_chunk() const noexcept;
     void mark_all_used_chunks_dirty_mesh_cpu();
+    void write_voxel_block(
+        VulkanCommandBuffer& command_buffer,
+        VulkanBuffer& voxel_write_list,
+        const glm::ivec3& position,
+        const glm::uvec3& size,
+        VoxelDataGPU voxel_data);
 
     VoxelGridParams create_params(const VoxelGridDesc& desc) const;
     VoxelGridPassInstances create_pass_instances(VulkanDevice& device, ComputePassManager& compute_pass_manager) const;

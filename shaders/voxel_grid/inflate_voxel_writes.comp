@@ -227,11 +227,17 @@ void main()
     VoxelWrite voxel_write = voxel_writes[voxel_write_id];
     ivec3 write_voxel = voxel_write.world_voxel.xyz;
     uint write_flags = read_voxel_flags(voxel_write.voxel_data.type_flags);
-    bool source_curvature_limit_exceeded =
-        (write_flags & VOXEL_CURVATURE_LIMIT_EXCEEDED_BIT) != 0u;
     ivec3 base_chunk_pos = floor_div(write_voxel, u_chunk_dim.xyz);
     uint cached_chunk_ids[CACHED_CHUNK_COUNT];
     init_cached_chunk_ids(cached_chunk_ids);
+
+    if ((write_flags & VOXEL_VISABILITY_FLAG_BIT) == 0u) {
+        clear_recently_inserted_if_loaded(write_voxel, base_chunk_pos, cached_chunk_ids);
+        return;
+    }
+
+    bool source_curvature_limit_exceeded =
+        (write_flags & VOXEL_CURVATURE_LIMIT_EXCEEDED_BIT) != 0u;
 
     int min_x = -int(u_negative_x_inflation_size);
     int max_x =  int(u_positive_x_inflation_size);
