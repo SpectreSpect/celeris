@@ -2,6 +2,8 @@
 
 #include <string>
 #include <algorithm>
+#include <limits>
+#include <stdexcept>
 #include <utility>
 
 #include "../math_utils.h"
@@ -1479,6 +1481,60 @@ void VoxelGrid::merge_voxel_write_lists(VulkanCommandBuffer& command_buffer, con
 void VoxelGrid::set_voxels(VulkanCommandBuffer& command_buffer, const VulkanBuffer& voxel_write_list_src) {
     LOG_METHOD();
     merge_voxel_write_lists(command_buffer, voxel_write_list_src, m_buffers.local_voxel_write_list);
+}
+
+void VoxelGrid::set_voxel_block(
+    VulkanCommandBuffer& command_buffer,
+    VulkanBuffer& voxel_write_list,
+    const glm::ivec3& position,
+    const glm::uvec3& size,
+    const glm::ivec3& color)
+{
+    uint32_t voxel_count = 1u;
+    for (uint32_t dimension : {size.x, size.y, size.z}) {
+        if (dimension != 0u &&
+            voxel_count > std::numeric_limits<uint32_t>::max() / dimension) {
+            throw std::length_error("Voxel block contains too many voxels");
+        }
+        voxel_count *= dimension;
+    }
+
+    constexpr VkDeviceSize write_list_header_size = sizeof(uint32_t) * 4u;
+    const VkDeviceSize required_size =
+        write_list_header_size + sizeof(VoxelWriteGPU) * static_cast<VkDeviceSize>(voxel_count);
+
+    if (voxel_write_list.size() < required_size) {
+        throw std::length_error("voxel_write_list is too small for the requested voxel block");
+    }
+
+    std::vector<VoxelWriteGPU> block_voxels;
+    block_voxels.reserve(voxel_count);
+
+    for (uint32_t z = 0u; z < size.z; ++z) {
+        for (uint32_t y = 0u; y < size.y; ++y) {
+            for (uint32_t x = 0u; x < size.x; ++x) {
+                block_voxels.push_back(VoxelWriteGPU{
+                    .world_voxel = glm::ivec4(
+                        position + glm::ivec3(x, y, z),
+                        0
+                    ),
+                    .voxel_data = VoxelDataGPU(
+                        1u,
+                        VOXEL_VISABILITY_FLAG_BIT,
+                        color
+                    ),
+                    .set_flags = OVERWRITE_BIT
+                });
+            }
+        }
+    }
+
+    voxel_write_list.upload_scalar<uint32_t>(voxel_count, 0u);
+    if (!block_voxels.empty()) {
+        voxel_write_list.upload(block_voxels, write_list_header_size);
+    }
+
+    set_voxels(command_buffer, voxel_write_list);
 }
 
 void VoxelGrid::set_render_distance(float value) {

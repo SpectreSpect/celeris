@@ -236,6 +236,12 @@ public:
     
     void update(Window& window, Camera& camera);
     void set_voxels(VulkanCommandBuffer& command_buffer, const VulkanBuffer& voxel_write_list_src);
+    void set_voxel_block(
+        VulkanCommandBuffer& command_buffer,
+        VulkanBuffer& voxel_write_list,
+        const glm::ivec3& position,
+        const glm::uvec3& size,
+        const glm::ivec3& color);
     void set_render_distance(float value);
     void set_inflated_voxel_debug_display(
         uint32_t display_inflated_voxels,
