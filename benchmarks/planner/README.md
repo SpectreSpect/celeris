@@ -61,7 +61,8 @@ outcome. Use the same Release build and default options for both planners.
 ./build/smac/planner_benchmark --compare-smac --vertical-clearance --rectangular-footprint \
   --export-geometry vertical-rectangular.csv
 python3 benchmarks/planner/plot_reference_evaluation.py \
-  --flat flat.csv --guide guide.csv --volume vertical.csv --output figures
+  --flat flat.csv --guide guide.csv --volume vertical.csv \
+  --rectangular-volume vertical-rectangular.csv --output figures
 ~~~
 
 The guide comparison keeps the grid reachability check and permits analytic
@@ -70,8 +71,11 @@ horizontal goal distance as its heuristic and supplies no guide points. The
 timed cases rotate execution order and keep the voxel snapshot loaded.
 
 The vertical-clearance group uses shared voxel spans for the floor platform and
-overhead obstacle. Smac receives a 2D costmap where an obstacle span blocks its
-column when it overlaps the vehicle height above the support in that column.
+overhead obstacle. Four scenes vary those features independently. Two more put
+the same roof just past the raised floor or far enough past it to let the vehicle
+descend first. Smac receives a 2D costmap where an obstacle span blocks its column
+when it overlaps the vehicle height above the support in that column. The near
+roof tests a body that can span columns at different support heights.
 The benchmark lifts a Smac path onto the declared support and retains the native
 heights from VoxNav. An independent validator checks both reported heights and a
 support-lifted copy using an upright yaw-oriented body prism and the original

@@ -112,6 +112,16 @@ namespace planner_test_scene {
                 Preset::vertical_step_roof,
                 "Raised floor, 2.5 m clearance",
                 "The platform reduces the clearance under the roof to 2.5 m."
+            },
+            Choice{
+                Preset::vertical_roof_after_step,
+                "Roof just past the platform",
+                "The nose can reach the roof before the rear axle descends."
+            },
+            Choice{
+                Preset::vertical_roof_after_descent,
+                "Roof after descent",
+                "The same roof starts far enough past the platform for the vehicle to descend."
             }
         };
 
@@ -200,6 +210,8 @@ namespace planner_test_scene {
         // reaches the roof. Both ends of the route remain on the reference floor.
         constexpr Wall clearance_platform{-8, -3, 8, 3};
         constexpr Wall clearance_roof{-2, -3, 2, 3};
+        constexpr Wall roof_after_step{8.5f, -3, 10.5f, 3};
+        constexpr Wall roof_after_descent{14, -3, 16, 3};
 
         constexpr std::array chamber_walls{
             Wall{-13, -5, 14, -4},
@@ -237,10 +249,10 @@ namespace planner_test_scene {
             Pose goal;
             std::span<const Wall> walls;
             bool raised_floor = false;
-            bool roof = false;
+            const Wall* roof = nullptr;
         };
 
-        Layout vertical_clearance_layout(bool raised_floor, bool roof) {
+        Layout vertical_clearance_layout(bool raised_floor, const Wall* roof = nullptr) {
             return {
                 {{-20.75, 0.25}, 0.0f},
                 {{20.75, 0.25}, 0.0f},
@@ -377,13 +389,17 @@ namespace planner_test_scene {
                         guide_corner_walls
                     };
                 case Preset::vertical_flat_open:
-                    return vertical_clearance_layout(false, false);
+                    return vertical_clearance_layout(false);
                 case Preset::vertical_flat_roof:
-                    return vertical_clearance_layout(false, true);
+                    return vertical_clearance_layout(false, &clearance_roof);
                 case Preset::vertical_step_open:
-                    return vertical_clearance_layout(true, false);
+                    return vertical_clearance_layout(true);
                 case Preset::vertical_step_roof:
-                    return vertical_clearance_layout(true, true);
+                    return vertical_clearance_layout(true, &clearance_roof);
+                case Preset::vertical_roof_after_step:
+                    return vertical_clearance_layout(true, &roof_after_step);
+                case Preset::vertical_roof_after_descent:
+                    return vertical_clearance_layout(true, &roof_after_descent);
             }
             throw std::invalid_argument("Unknown planner test scene");
         }
@@ -416,7 +432,7 @@ namespace planner_test_scene {
                 append_spans(pillars, clearance_platform, grid_edge(0.5f), 0, true);
             }
             if (definition.roof) {
-                append_spans(pillars, clearance_roof, grid_edge(0.5f), grid_edge(3.0f));
+                append_spans(pillars, *definition.roof, grid_edge(0.5f), grid_edge(3.0f));
             }
 
             std::ranges::sort(pillars, {}, column_key);

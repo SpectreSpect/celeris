@@ -147,6 +147,21 @@ namespace {
             rejected_bad_height = true;
         }
         require(rejected_bad_height, "The invalid reported height was not diagnosed.");
+
+        raised.back() = {7, 0, 1, 6};
+        const auto just_after_step = planner_benchmark::measure_volume_path(
+            lifted, start, goal, tall_vehicle, raised, voxel_size
+        );
+        require(
+            !just_after_step.collision_free,
+            "The nose reached the low roof while the rear axle was still on the platform."
+        );
+
+        raised.back() = {15, 0, 1, 6};
+        const auto after_descent = planner_benchmark::measure_volume_path(
+            lifted, start, goal, tall_vehicle, raised, voxel_size
+        );
+        require(after_descent.collision_free, "The vehicle had already descended before the roof.");
     }
 }
 

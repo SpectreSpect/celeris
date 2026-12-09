@@ -161,23 +161,30 @@ def draw_comparison(experiment, names, methods, output, stem, show_guide=False):
             )
             status = experiment.first(name, method)["status"].replace("_", " ")
             label = "VoxNav-GPU" if method == "unimpended" and not show_guide else NAMES[method]
+            if experiment.first(name, method)["planner"] == "voxnav_gpu_vehicle_bounds":
+                label = "VoxNav · rectangular body"
             axes.set_title(f"{name}\n{label} · {status}", fontsize=9)
     handles = [
         Line2D([], [], color=VOXNAV, label="VoxNav"),
         Line2D([], [], color=GUIDE if show_guide else SMAC, label="Guide" if show_guide else "Smac"),
         Line2D([], [], color="#4b5565", linestyle="--", label="Reverse"),
+        Line2D([], [], color="#208059", marker="o", linestyle="None", label="Start"),
+        Line2D([], [], color="#984751", marker="o", linestyle="None", label="Goal"),
     ]
-    fig.legend(handles=handles, loc="lower center", bbox_to_anchor=(.5, -.035), ncol=3, frameon=False)
+    fig.legend(handles=handles, loc="lower center", bbox_to_anchor=(.5, -.035), ncol=5, frameon=False)
     save(fig, output, stem)
 
 
-def draw_sections(experiment, names, output):
-    fig, grid = plt.subplots(2, 2, figsize=(9, 5), constrained_layout=True)
+def draw_sections(experiment, names, output, stem, overhang=False):
+    rows = (len(names) + 1) // 2
+    fig, grid = plt.subplots(rows, 2, figsize=(9, 2.5 * rows), constrained_layout=True)
     for axes, name in zip(grid.flat, names):
         _, body_height, length, cell, _ = experiment.scene(name, "dimensions")[0]
         z_section = experiment.scene(name, "start")[0][2]
         support_height = 0.0
+        support_end = 0.0
         roof_base = None
+        roof_end = 0.0
         for x, y, z, top, support in experiment.scene(name, "span"):
             if z <= z_section < z + cell:
                 axes.add_patch(Rectangle(
@@ -185,23 +192,33 @@ def draw_sections(experiment, names, output):
                 ))
                 if support:
                     support_height = max(support_height, top)
+                    support_end = max(support_end, x + cell)
                 elif y > 0:
                     roof_base = y if roof_base is None else min(roof_base, y)
+                    roof_end = max(roof_end, x + cell)
         axes.axhline(0, color=WALL, linewidth=.9)
+        rear_offset = experiment.scene(name, "rear_axle")[0][0]
+        rear_axle_x = support_end - 2 * cell if overhang else 0.0
+        body_left = rear_axle_x - rear_offset
         axes.add_patch(Rectangle(
-            (-length / 2, support_height), length, body_height, facecolor="#e8f0f3",
+            (body_left, support_height), length, body_height, facecolor="#e8f0f3",
             edgecolor=VOXNAV, linestyle="--", linewidth=1.3, alpha=.8, zorder=3,
         ))
+        if overhang:
+            axes.plot(rear_axle_x, support_height, "o", color=VOXNAV, markersize=3, zorder=4)
         if roof_base is not None:
+            arrow_x = roof_end + .5
+            arrow_base = 0.0 if overhang else support_height
             axes.annotate(
-                "", (3.7, roof_base), (3.7, support_height),
+                "", (arrow_x, roof_base), (arrow_x, arrow_base),
                 arrowprops={"arrowstyle": "<->", "color": "#394757", "lw": .9},
             )
-            axes.text(4.0, (roof_base + support_height) / 2, f"{roof_base - support_height:.2f} m")
-        axes.text(-13.5, 3.65, f"Dashed profile: body height {body_height:.2f} m", fontsize=8)
-        axes.set(xlim=(-15, 15), ylim=(-.15, 4.1), xlabel="X [m]", ylabel="Y [m]")
+            axes.text(arrow_x + .3, (roof_base + arrow_base) / 2, f"{roof_base - arrow_base:.2f} m")
+        xlim = (1, 21) if overhang else (-15, 15)
+        axes.text(xlim[0] + 1, 3.65, f"Dashed profile: body height {body_height:.2f} m", fontsize=8)
+        axes.set(xlim=xlim, ylim=(-.15, 4.1), xlabel="X [m]", ylabel="Y [m]")
         axes.set_title(f"{name} · section at Z={z_section:g} m", fontsize=9)
-    save(fig, output, "vertical-sections")
+    save(fig, output, stem)
 
 
 def main():
@@ -209,6 +226,7 @@ def main():
     parser.add_argument("--flat", type=Path, required=True)
     parser.add_argument("--guide", type=Path, required=True)
     parser.add_argument("--volume", type=Path, required=True)
+    parser.add_argument("--rectangular-volume", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
@@ -227,15 +245,29 @@ def main():
         if any(method == kind for _, method in guide.trials)
     ]
     draw_comparison(
-        guide, ("Guide comparison corner", "Narrow corner pocket"), modes,
+        guide, ("Guide comparison corner", "Short approach", "Narrow corner pocket"), modes,
         args.output, "guide-ablation", show_guide=True,
     )
 
     volume = Experiment(args.volume)
     volume.write_summary(args.output / "vertical-summary.csv")
     names = list(dict.fromkeys(name for name, _ in volume.trials))
-    draw_sections(volume, names, args.output)
-    draw_comparison(volume, names, ("unimpended", "smac"), args.output, "vertical-routes")
+    base = [name for name in names if not name.startswith("Roof ")]
+    overhang = [name for name in names if name.startswith("Roof ")]
+    draw_sections(volume, base, args.output, "vertical-sections")
+    draw_comparison(volume, base, ("unimpended", "smac"), args.output, "vertical-routes")
+    if overhang:
+        draw_sections(volume, overhang, args.output, "overhang-sections", overhang=True)
+    if args.rectangular_volume:
+        rectangular = Experiment(args.rectangular_volume)
+        rectangular.write_summary(args.output / "vertical-rectangular-summary.csv")
+        draw_comparison(
+            rectangular, base, ("unimpended", "smac"), args.output, "vertical-rectangular-routes"
+        )
+        if overhang:
+            draw_comparison(
+                rectangular, overhang, ("unimpended", "smac"), args.output, "overhang-routes"
+            )
 
 
 if __name__ == "__main__":

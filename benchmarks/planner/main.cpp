@@ -66,7 +66,7 @@ namespace planner_benchmark {
                 "with both maps prepared before timing. Use the default planner settings.\n"
                 "--compare-turns --timing measures both guide modes with prepared maps.\n"
                 "--without-guide adds a run without guide following to --compare-turns.\n"
-                "--vertical-clearance selects the four platform and roof scenes.\n"
+                "--vertical-clearance selects the platform and roof scenes.\n"
                 "--samples sets the number of measured requests per case in timing mode.\n"
                 "--export-geometry writes scene and route coordinates to <output.csv>.geometry.csv.\n"
                 "--rectangular-footprint uses swept rectangular body checks for VoxNav-GPU.\n"
@@ -602,6 +602,9 @@ namespace planner_benchmark {
             write_geometry(
                 out, name, "", "", "dimensions", vehicle.size.x, vehicle.size.y, vehicle.size.z,
                 resolution, 0
+            );
+            write_geometry(
+                out, name, "", "", "rear_axle", vehicle.rear_axle_from_rear, 0.0, 0.0, 0.0, 0
             );
             write_geometry(
                 out, name, "", "", "start",

@@ -33,7 +33,9 @@ namespace planner_test_scene {
         vertical_flat_open,
         vertical_flat_roof,
         vertical_step_open,
-        vertical_step_roof
+        vertical_step_roof,
+        vertical_roof_after_step,
+        vertical_roof_after_descent
     };
 
     inline constexpr float voxel_size = 0.5f;
