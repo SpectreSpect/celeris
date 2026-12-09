@@ -396,6 +396,11 @@ add_library(planner_path_metrics STATIC benchmarks/planner/path_metrics.cpp)
 target_compile_features(planner_path_metrics PUBLIC cxx_std_20)
 target_link_libraries(planner_path_metrics PUBLIC glm::glm)
 
+add_executable(registration_benchmark EXCLUDE_FROM_ALL benchmarks/registration/main.cpp)
+target_link_libraries(registration_benchmark PRIVATE celeris_runtime)
+target_include_directories(registration_benchmark PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+add_dependencies(registration_benchmark app)
+
 add_executable(planner_benchmark
   benchmarks/planner/main.cpp
   benchmarks/planner/preset_runner.cpp
@@ -404,6 +409,11 @@ target_link_libraries(planner_benchmark PRIVATE celeris_runtime planner_path_met
 target_include_directories(planner_benchmark PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 # The benchmark uses the same shaders and vehicle configuration staged by the app.
 add_dependencies(planner_benchmark app)
+
+add_executable(mapping_benchmark EXCLUDE_FROM_ALL benchmarks/mapping/main.cpp)
+target_link_libraries(mapping_benchmark PRIVATE celeris_runtime)
+target_include_directories(mapping_benchmark PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+add_dependencies(mapping_benchmark app)
 
 if(CELERIS_BUILD_SMAC_BENCHMARK)
   find_package(ament_cmake REQUIRED CONFIG)
