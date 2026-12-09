@@ -5,6 +5,7 @@
 #include <glm/glm.hpp>
 #include <vector>
 
+#include "kinematic_path.h"
 #include "../renderer/transform.h"
 #include "../vulkan_self/utils.h"
 #include "../camera/camera.h"
@@ -41,36 +42,6 @@ struct PlainAstarData {
     bool reached_precipice = false;
 };
 
-struct NonholonomicPos {
-    glm::vec3 pos = glm::vec3(0.0f, 0.0f, 0.0f);
-    float theta = 0; // orientation
-    int dubins_segment_id = 1;
-
-    float steer = 0;
-    float dir = 1;
-
-    static NonholonomicPos from_transform(const Transform& transform) {
-        glm::quat q = glm::normalize(transform.rotation);
-        glm::vec3 forward = q * glm::vec3(1.0f, 0.0f, 0.0f);
-        
-        NonholonomicPos p;
-        p.pos = transform.position;
-        p.theta = std::atan2(forward.z, forward.x);
-        return p;
-    }
-
-    static bool from_camera(const Camera& camera, NonholonomicPos& output) {
-        glm::vec3 horizontal_front(camera.front.x, 0.0f, camera.front.z);
-        if (glm::dot(horizontal_front, horizontal_front) == 0.0f)
-            return false;
-
-        output.pos = camera.position;
-        output.theta = std::atan2(horizontal_front.z, horizontal_front.x);
-
-        return true;
-    }
-};
-
 struct NonholonomicAStarCell {
     float g;
     float f;
@@ -91,45 +62,6 @@ struct NonholonomicByPriority {
 struct DistToPathData {
     float dist;
     int id;
-};
-
-enum class Steering : int {
-    LEFT = -1,
-    RIGHT = 1,
-    STRAIGHT = 0
-};
-
-enum class Gear : int {
-    FORWARD = 1,
-    BACKWARD = -1
-};
-
-
-class NonholonomicPathElement {
-public:
-    float dist = 0;
-    Steering steering = Steering::STRAIGHT;
-    Gear gear = Gear::FORWARD;
-
-    NonholonomicPathElement(float dist = 0, Steering steering = Steering::STRAIGHT, Gear gear = Gear::FORWARD) {
-        this->dist = dist;
-        this->steering = steering;
-        this->gear = gear;
-
-        if (this->dist < 0) {
-            this->dist = -this->dist;
-            reverse_gear();
-        }
-    }
-
-    void reverse_steering() {
-        if (steering == Steering::LEFT) steering = Steering::RIGHT;
-        else if (steering == Steering::RIGHT) steering = Steering::LEFT;
-    }
-
-    void reverse_gear() {
-        gear = (gear == Gear::FORWARD) ? Gear::BACKWARD : Gear::FORWARD;
-    }
 };
 
 struct VehiclePathPoint {

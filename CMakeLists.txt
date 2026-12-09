@@ -148,6 +148,7 @@ target_sources(${runtime_target} PRIVATE
   a_star/occupancy_grid_3d.cpp
   a_star/a_star.cpp
   a_star/nonholonomic_a_star.cpp
+  a_star/kinematic_path.cpp
   a_star/footprint/footprint.cpp
   a_star/footprint/footprint_visualizer.cpp
   autopilot/spherical_pose_marker.cpp

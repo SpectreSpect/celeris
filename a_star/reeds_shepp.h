@@ -1,10 +1,12 @@
 #pragma once
-// #include "../nonholonomic_pos.h"
-#include "a_star_structures.h"
-#include <vector>
 #include <array>
 #include <functional>
 #include <optional>
+#include <vector>
+
+#include <glm/vec2.hpp>
+
+#include "kinematic_path.h"
 
 class ReedsShepp {
 public:

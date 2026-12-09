@@ -1,5 +1,7 @@
 #include "reeds_shepp.h"
 
+#include <algorithm>
+#include <cmath>
 #include <limits>
 
 
