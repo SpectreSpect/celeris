@@ -224,7 +224,8 @@ uint64_t PathPlanner::request_path_replan(
     NonholonomicPos goal_pos,
     ReferencePathMode reference_path_mode,
     GoalConnectionMode goal_connection_mode,
-    MotionDirectionPolicy direction_policy)
+    MotionDirectionPolicy direction_policy,
+    StateKeyMode state_key_mode)
 {
     LOG_METHOD();
 
@@ -236,6 +237,7 @@ uint64_t PathPlanner::request_path_replan(
         m_requested_reference_path_mode = reference_path_mode;
         m_requested_goal_connection_mode = goal_connection_mode;
         m_requested_direction_policy = direction_policy;
+        m_requested_state_key_mode = state_key_mode;
         m_replan_requested = true;
         request_id = ++m_replan_request_count;
         if (m_publish_search_progress) {
@@ -290,6 +292,7 @@ void PathPlanner::plan_path(
     ReferencePathMode reference_path_mode,
     GoalConnectionMode goal_connection_mode,
     MotionDirectionPolicy direction_policy,
+    StateKeyMode state_key_mode,
     uint64_t request_id)
 {
     LOG_METHOD();
@@ -307,7 +310,8 @@ void PathPlanner::plan_path(
         goal_pos,
         observer,
         reference_path_mode,
-        goal_connection_mode
+        goal_connection_mode,
+        state_key_mode
     );
     if (!m_planner.find_nonholomic_path(observer, direction_policy)) {
         return;
@@ -495,6 +499,7 @@ void PathPlanner::planner_loop(VulkanSubmitContext submit_context) {
         ReferencePathMode reference_path_mode;
         GoalConnectionMode goal_connection_mode;
         MotionDirectionPolicy direction_policy;
+        StateKeyMode state_key_mode;
         uint64_t request_id;
 
         {
@@ -511,6 +516,7 @@ void PathPlanner::planner_loop(VulkanSubmitContext submit_context) {
             reference_path_mode = m_requested_reference_path_mode;
             goal_connection_mode = m_requested_goal_connection_mode;
             direction_policy = m_requested_direction_policy;
+            state_key_mode = m_requested_state_key_mode;
             request_id = m_replan_request_count.load();
             m_replan_requested = false;
         }
@@ -525,6 +531,7 @@ void PathPlanner::planner_loop(VulkanSubmitContext submit_context) {
                 reference_path_mode,
                 goal_connection_mode,
                 direction_policy,
+                state_key_mode,
                 request_id
             );
         } catch (const std::exception& error) {

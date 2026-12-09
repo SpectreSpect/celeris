@@ -39,6 +39,7 @@ namespace planner_benchmark {
             std::string_view output;
             bool compare_turns = false;
             bool compare_smac = false;
+            bool compare_state_keys = false;
             bool timing = false;
             bool vertical_clearance = false;
             bool without_guide = false;
@@ -52,7 +53,8 @@ namespace planner_benchmark {
         };
 
         void print_usage(std::ostream& out) {
-            out << "Usage: planner_benchmark [--compare-turns] [--compare-smac] [--timing] "
+            out << "Usage: planner_benchmark [--compare-turns] [--compare-smac] "
+                "[--compare-state-keys] [--timing] "
                 "[--rectangular-footprint | --legacy-footprint] [--no-reference-clearance] "
                 "[--batch-chunk-reads] [--profile-nonholonomic] [--prefer-forward] "
                 "[--vertical-clearance] [--without-guide] [--samples N] "
@@ -65,6 +67,8 @@ namespace planner_benchmark {
                 "--compare-smac --timing runs " << timing_samples << " pairs per scene "
                 "with both maps prepared before timing. Use the default planner settings.\n"
                 "--compare-turns --timing measures both guide modes with prepared maps.\n"
+                "--compare-state-keys --timing measures four state keys with the unimpended guide. "
+                "Combine with --compare-turns for the four near-goal-only turn presets.\n"
                 "--without-guide adds a run without guide following to --compare-turns.\n"
                 "--vertical-clearance selects the platform and roof scenes.\n"
                 "--samples sets the number of measured requests per case in timing mode.\n"
@@ -97,6 +101,8 @@ namespace planner_benchmark {
                     options.compare_turns = true;
                 } else if (flag == "--compare-smac" && !options.compare_smac) {
                     options.compare_smac = true;
+                } else if (flag == "--compare-state-keys" && !options.compare_state_keys) {
+                    options.compare_state_keys = true;
                 } else if (flag == "--timing" && !options.timing) {
                     options.timing = true;
                 } else if (flag == "--vertical-clearance" && !options.vertical_clearance) {
@@ -138,8 +144,12 @@ namespace planner_benchmark {
                 (options.vertical_clearance && options.compare_turns)) {
                 return std::nullopt;
             }
+            if (options.compare_state_keys &&
+                (!options.timing || options.compare_smac || options.without_guide)) {
+                return std::nullopt;
+            }
             if (options.timing &&
-                ((!options.compare_smac && !options.compare_turns) ||
+                ((!options.compare_smac && !options.compare_turns && !options.compare_state_keys) ||
                  (options.compare_smac && options.compare_turns) ||
                  options.footprint != default_footprint || options.no_reference_clearance ||
                  options.batch_chunk_reads ||
@@ -223,6 +233,12 @@ namespace planner_benchmark {
             std::optional<double> preferred_reference_clearance_m;
             std::optional<bool> batch_chunk_reads;
             std::optional<std::string_view> motion_direction_policy;
+            std::string_view state_key_mode{};
+        };
+
+        struct VoxNavConfig {
+            ReferencePathMode reference_mode;
+            StateKeyMode state_key_mode = StateKeyMode::pose;
         };
 
         std::string_view voxnav_planner_name(Footprint::CollisionMode footprint) {
@@ -250,20 +266,35 @@ namespace planner_benchmark {
             throw std::logic_error("Unknown guide mode.");
         }
 
+        std::string_view state_key_name(StateKeyMode mode) {
+            switch (mode) {
+                case StateKeyMode::pose:
+                    return "pose";
+                case StateKeyMode::pose_direction:
+                    return "pose_direction";
+                case StateKeyMode::pose_guide_index:
+                    return "pose_guide_index";
+                case StateKeyMode::pose_direction_guide_index:
+                    return "pose_direction_guide_index";
+            }
+            throw std::logic_error("Unknown state key mode.");
+        }
+
         PlannerProfile voxnav_profile(
-            ReferencePathMode mode,
+            VoxNavConfig config,
             GoalConnectionMode connection,
             double preferred_reference_clearance_m,
             const Options& options)
         {
             return {
                 voxnav_planner_name(options.footprint),
-                reference_name(mode),
+                reference_name(config.reference_mode),
                 connection == GoalConnectionMode::near_goal_only ? "near_goal_only" : "normal",
                 preferred_reference_clearance_m,
                 options.batch_chunk_reads,
                 options.motion_direction_policy == MotionDirectionPolicy::prefer_forward
-                    ? "prefer_forward" : "allow_reverse"
+                    ? "prefer_forward" : "allow_reverse",
+                state_key_name(config.state_key_mode)
             };
         }
 
@@ -360,7 +391,7 @@ namespace planner_benchmark {
         Run run_voxnav(
             PresetRunner& runner,
             const planner_test_scene::Scene& scene,
-            ReferencePathMode mode,
+            VoxNavConfig config,
             GoalConnectionMode connection,
             MotionDirectionPolicy motion_direction_policy,
             double scene_load_ms,
@@ -369,9 +400,10 @@ namespace planner_benchmark {
             auto result = runner.plan(
                 scene.start,
                 scene.goal,
-                mode,
+                config.reference_mode,
                 connection,
-                motion_direction_policy
+                motion_direction_policy,
+                config.state_key_mode
             );
             const auto termination = termination_name(result.termination);
             Run run{
@@ -564,6 +596,7 @@ namespace planner_benchmark {
             row.field(run.sample);
             row.field(run.initialize_ms);
             row.field(run.plain_astar_ms);
+            row.field(profile.state_key_mode);
             out << '\n';
         }
 
@@ -577,7 +610,8 @@ namespace planner_benchmark {
             double y,
             double z,
             double value,
-            int flag)
+            int flag,
+            std::string_view state_key_mode = {})
         {
             CsvRow row(out);
             row.field(scene);
@@ -589,6 +623,7 @@ namespace planner_benchmark {
             row.field(z);
             row.field(value);
             row.field(flag);
+            row.field(state_key_mode);
             out << '\n';
         }
 
@@ -632,13 +667,13 @@ namespace planner_benchmark {
                 write_geometry(
                     out, name, profile.planner, profile.reference_mode, "route",
                     point.planar.pose.position.x, point.height_m, point.planar.pose.position.y,
-                    point.planar.pose.heading, point.planar.direction
+                    point.planar.pose.heading, point.planar.direction, profile.state_key_mode
                 );
             }
             for (const auto& point : run.guide) {
                 write_geometry(
                     out, name, profile.planner, profile.reference_mode, "guide",
-                    point.pos.x, point.pos.y, point.pos.z, point.theta, 0
+                    point.pos.x, point.pos.y, point.pos.z, point.theta, 0, profile.state_key_mode
                 );
             }
         }
@@ -672,15 +707,24 @@ namespace planner_benchmark {
             "footprint_ground_ms,footprint_ground_calls,footprint_support_ms,footprint_support_calls,"
             "footprint_body_pose_ms,footprint_body_pose_calls,"
             "footprint_body_sweep_ms,footprint_body_sweep_calls,scene_load_ms,"
-            "motion_direction_policy,voxel_preload_ms,sample,initialize_ms,plain_astar_ms\n";
+            "motion_direction_policy,voxel_preload_ms,sample,initialize_ms,plain_astar_ms,"
+            "state_key_mode\n";
 
-        constexpr std::array modes{
-            ReferencePathMode::unimpended,
-            ReferencePathMode::raw_a_star,
-            ReferencePathMode::none
+        constexpr std::array guide_configs{
+            VoxNavConfig{ReferencePathMode::unimpended},
+            VoxNavConfig{ReferencePathMode::raw_a_star},
+            VoxNavConfig{ReferencePathMode::none}
         };
-        const auto mode_count = options.without_guide ? 3u : (options.compare_turns ? 2u : 1u);
-        const auto active_modes = std::span(modes).first(mode_count);
+        constexpr std::array key_configs{
+            VoxNavConfig{ReferencePathMode::unimpended, StateKeyMode::pose},
+            VoxNavConfig{ReferencePathMode::unimpended, StateKeyMode::pose_direction},
+            VoxNavConfig{ReferencePathMode::unimpended, StateKeyMode::pose_guide_index},
+            VoxNavConfig{ReferencePathMode::unimpended, StateKeyMode::pose_direction_guide_index}
+        };
+        const auto guide_count = options.without_guide ? 3u : (options.compare_turns ? 2u : 1u);
+        const auto active_configs = options.compare_state_keys
+            ? std::span<const VoxNavConfig>(key_configs)
+            : std::span(guide_configs).first(guide_count);
         const auto footprint = options.footprint;
         const bool use_reference_clearance = !options.no_reference_clearance &&
             !options.vertical_clearance && footprint != Footprint::CollisionMode::inflated_map;
@@ -716,7 +760,7 @@ namespace planner_benchmark {
                 const auto connection = right_angle && (!options.timing || options.compare_turns)
                     ? GoalConnectionMode::near_goal_only
                     : GoalConnectionMode::normal;
-                auto profile = voxnav_profile(active_modes.front(), connection, clearance, options);
+                auto profile = voxnav_profile(active_configs.front(), connection, clearance, options);
                 try {
                     const auto scene = planner_test_scene::make(choice.preset);
                     const auto load_start = Clock::now();
@@ -749,14 +793,21 @@ namespace planner_benchmark {
                         }
 #endif
                         const auto shift = options.timing
-                            ? static_cast<std::size_t>(sample) % active_modes.size()
+                            ? static_cast<std::size_t>(sample) % active_configs.size()
                             : 0;
-                        for (std::size_t offset = 0; offset < active_modes.size(); ++offset) {
-                            const auto mode = active_modes[(offset + shift) % active_modes.size()];
-                            profile = voxnav_profile(mode, connection, clearance, options);
+                        for (std::size_t offset = 0; offset < active_configs.size(); ++offset) {
+                            const auto config = active_configs[
+                                (offset + shift) % active_configs.size()
+                            ];
+                            profile = voxnav_profile(config, connection, clearance, options);
                             auto run = run_voxnav(
-                                runner, scene, mode, connection, options.motion_direction_policy,
-                                scene_load_ms, volume
+                                runner,
+                                scene,
+                                config,
+                                connection,
+                                options.motion_direction_policy,
+                                scene_load_ms,
+                                volume
                             );
                             if (options.timing) {
                                 require_measured_run(run);
@@ -833,7 +884,7 @@ int main(int argc, char** argv) {
             geometry->exceptions(std::ios::failbit | std::ios::badbit);
             geometry->imbue(std::locale::classic());
             *geometry << std::fixed << std::setprecision(6)
-                << "scene,planner,reference_mode,kind,x_m,y_m,z_m,value,flag\n";
+                << "scene,planner,reference_mode,kind,x_m,y_m,z_m,value,flag,state_key_mode\n";
         }
         planner_benchmark::run_benchmark(out, geometry ? &*geometry : nullptr, *options);
         if (geometry) {

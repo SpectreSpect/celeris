@@ -386,7 +386,7 @@ void NonholonomicAStar::remove_selected_trace() {
 }
 
 std::vector<NonholonomicPos> NonholonomicAStar::reconstruct_path(
-    const std::unordered_map<uint64_t, NonholonomicAStarCell>& closed_heap,
+    const ClosedStates& closed_heap,
     NonholonomicPos pos)
 {
     LOG_METHOD();
@@ -397,7 +397,7 @@ std::vector<NonholonomicPos> NonholonomicAStar::reconstruct_path(
     NonholonomicPos start_pos;
 
     while (true) {
-        uint64_t cur_key = state_key(cur_pos);
+        const auto cur_key = state_key(cur_pos);
 
         auto it = closed_heap.find(cur_key);
 
@@ -449,16 +449,24 @@ std::vector<NonholonomicPos> NonholonomicAStar::reconstruct_path(
     return path;
 }
 
-uint64_t NonholonomicAStar::state_key(const NonholonomicPos& s) const {
+NonholonomicAStar::StateKey NonholonomicAStar::state_key(const NonholonomicPos& s) const {
     LOG_METHOD();
 
     constexpr float POS_RES = 0.5f;
 
-    int32_t ix = (int32_t)std::floor(s.pos.x / POS_RES);
-    int32_t iz = (int32_t)std::floor(s.pos.z / POS_RES);
-    int32_t it = discretize_angle(s.theta, m_params.num_theta_bins);
-
-    return math_utils::pack_key(ix, iz, it);
+    const auto ix = static_cast<int32_t>(std::floor(s.pos.x / POS_RES));
+    const auto iz = static_cast<int32_t>(std::floor(s.pos.z / POS_RES));
+    const auto it = discretize_angle(s.theta, m_params.num_theta_bins);
+    const auto mode = m_state.state_key_mode;
+    StateKey key{.pose = math_utils::pack_key(ix, iz, it)};
+    if (state_key_includes_guide_index(mode) && !m_state.unimpended_astar_positions.empty()) {
+        const auto guide_index = static_cast<uint32_t>(s.dubins_segment_id);
+        key.history = static_cast<uint64_t>(guide_index) << 1;
+    }
+    if (state_key_includes_direction(mode) && s.dir < 0) {
+        key.history |= 1;
+    }
+    return key;
 }
 
 float NonholonomicAStar::angle_diff(float a, float b) {
@@ -526,34 +534,40 @@ int NonholonomicAStar::discretize_angle(float value, int num_bins) {
     return bin;
 }
 
+float NonholonomicAStar::advance_guide_index(
+    NonholonomicPos& new_pos,
+    int parent_guide_index) const
+{
+    const int last_target_id = static_cast<int>(m_state.unimpended_astar_positions.size()) - 1;
+    new_pos.dubins_segment_id = std::clamp(parent_guide_index, 0, last_target_id);
+    const float distance = math_utils::horizontal_distance(
+        new_pos.pos,
+        m_state.unimpended_astar_positions[new_pos.dubins_segment_id].pos
+    );
+    if (new_pos.dubins_segment_id < last_target_id &&
+        distance <= m_params.unimpended_waypoint_reached_radius) {
+        ++new_pos.dubins_segment_id;
+    }
+    return distance;
+}
+
 float NonholonomicAStar::get_nonholonomic_f(
     NonholonomicPos& new_pos,
     NonholonomicPos end_pos,
-    NonholonomicPos cur_pos)
+    int parent_guide_index,
+    std::optional<float> distance_to_waypoint)
 {
     LOG_METHOD();
     const ScopedAvgTimer timer(m_search_profile ? &m_search_profile->heuristic : nullptr);
 
-    if (m_state.unimpended_astar_positions.empty())
+    if (m_state.unimpended_astar_positions.empty()) {
         return math_utils::horizontal_distance(new_pos.pos, end_pos.pos);
-
+    }
+    if (!distance_to_waypoint) {
+        distance_to_waypoint = advance_guide_index(new_pos, parent_guide_index);
+    }
+    const float dist_to_unimpended_pos = *distance_to_waypoint;
     const int last_target_id = static_cast<int>(m_state.unimpended_astar_positions.size()) - 1;
-
-    new_pos.dubins_segment_id = std::clamp(cur_pos.dubins_segment_id, 0, last_target_id);
-    float dist_to_unimpended_pos = -1;
-    if (m_params.allow_flying_over_precipices) {
-        glm::vec3 pos1 = new_pos.pos;
-        glm::vec3 pos2 = m_state.unimpended_astar_positions[new_pos.dubins_segment_id].pos;
-
-        dist_to_unimpended_pos = math_utils::horizontal_distance(pos1, pos2);
-    }
-    else
-        dist_to_unimpended_pos = math_utils::horizontal_distance(new_pos.pos, m_state.unimpended_astar_positions[new_pos.dubins_segment_id].pos);
-    
-    if (new_pos.dubins_segment_id < last_target_id &&
-        dist_to_unimpended_pos <= m_params.unimpended_waypoint_reached_radius) {
-        new_pos.dubins_segment_id += 1;
-    }
 
     float f = 0.0f;
     if (new_pos.dubins_segment_id < static_cast<int>(m_state.dubins_distance_to_end.size()))
@@ -696,7 +710,8 @@ void NonholonomicAStar::initialize(
     NonholonomicPos end_pos,
     SearchObserver* observer,
     ReferencePathMode reference_path_mode,
-    GoalConnectionMode goal_connection_mode)
+    GoalConnectionMode goal_connection_mode,
+    StateKeyMode state_key_mode)
 {
     LOG_METHOD();
     m_initialize_time = AvgTimer();
@@ -712,6 +727,7 @@ void NonholonomicAStar::initialize(
     m_grid->begin_search();
     m_selected_trace.clear();
     m_state.goal_connection_mode = goal_connection_mode;
+    m_state.state_key_mode = state_key_mode;
 
     const bool check_body = m_footprint->checks_vehicle_bounds();
     const bool valid_start_ground = !(check_body || m_params.require_exact_goal) ||
@@ -1074,7 +1090,7 @@ bool NonholonomicAStar::search_step(bool forward_only, int expansion_limit) {
     NonholonomicAStarCell candidate = m_state.pq.top();
     m_state.pq.pop();
 
-    const uint64_t cur_key = state_key(candidate.pos);
+    const auto cur_key = state_key(candidate.pos);
     const auto best_score = m_state.g_score.find(cur_key);
     if (best_score != m_state.g_score.end() && candidate.g > best_score->second) {
         return false;
@@ -1150,6 +1166,9 @@ bool NonholonomicAStar::search_step(bool forward_only, int expansion_limit) {
         }
     }
 
+    const auto parent_guide_index = cur_cell.pos.dubins_segment_id;
+    const bool key_uses_guide = state_key_includes_guide_index(m_state.state_key_mode) &&
+        !m_state.unimpended_astar_positions.empty();
     for (int dir : {-1, 1}) {
         if (forward_only && dir < 0) {
             continue;
@@ -1172,7 +1191,13 @@ bool NonholonomicAStar::search_step(bool forward_only, int expansion_limit) {
                 continue;
             }
 
-            const auto& new_pos = footprint_path.path.back();
+            auto new_pos = footprint_path.path.back();
+            new_pos.steer = steer;
+            new_pos.dir = dir;
+            std::optional<float> distance_to_waypoint;
+            if (key_uses_guide) {
+                distance_to_waypoint = advance_guide_index(new_pos, parent_guide_index);
+            }
             const auto new_key = state_key(new_pos);
             if (m_state.closed_heap.contains(new_key)) {
                 continue;
@@ -1194,13 +1219,16 @@ bool NonholonomicAStar::search_step(bool forward_only, int expansion_limit) {
 
             NonholonomicAStarCell new_cell;
             new_cell.pos = new_pos;
-            new_cell.pos.steer = steer;
-            new_cell.pos.dir = dir;
             new_cell.came_from = cur_cell.pos;
             new_cell.simulated_motion = std::move(footprint_path.path);
             new_cell.no_parent = false;
             new_cell.g = new_g;
-            new_cell.f = new_g + get_nonholonomic_f(new_cell.pos, m_state.end_pos, cur_cell.pos);
+            new_cell.f = new_g + get_nonholonomic_f(
+                new_cell.pos,
+                m_state.end_pos,
+                parent_guide_index,
+                distance_to_waypoint
+            );
             m_state.pq.push(std::move(new_cell));
         }
     }

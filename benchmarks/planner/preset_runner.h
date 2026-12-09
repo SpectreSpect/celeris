@@ -45,7 +45,8 @@ namespace planner_benchmark {
             const planner_test_scene::Pose& goal,
             ReferencePathMode mode = ReferencePathMode::unimpended,
             GoalConnectionMode connection = GoalConnectionMode::normal,
-            MotionDirectionPolicy motion_direction_policy = MotionDirectionPolicy::allow_reverse);
+            MotionDirectionPolicy motion_direction_policy = MotionDirectionPolicy::allow_reverse,
+            StateKeyMode state_key_mode = StateKeyMode::pose);
 
     private:
         struct Worker {

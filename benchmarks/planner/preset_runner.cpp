@@ -191,7 +191,8 @@ namespace planner_benchmark {
         const planner_test_scene::Pose& goal,
         ReferencePathMode mode,
         GoalConnectionMode connection,
-        MotionDirectionPolicy motion_direction_policy)
+        MotionDirectionPolicy motion_direction_policy,
+        StateKeyMode state_key_mode)
     {
         require_idle();
         if (!m_scene_loaded) {
@@ -207,7 +208,8 @@ namespace planner_benchmark {
             ground_pose(goal),
             mode,
             connection,
-            motion_direction_policy
+            motion_direction_policy,
+            state_key_mode
         );
         m_generation_at_submission = generation;
         while (planner.request_result_generation() == generation) {

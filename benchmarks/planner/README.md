@@ -161,3 +161,41 @@ For diagnostics on prepared maps, add `--profile-nonholonomic` to
 `--compare-smac --timing`. Detailed timers add overhead, so use a separate run
 without the profiling flag to compare overall planner times. Smac rows leave
 these VoxNav-specific columns empty.
+
+## Compare the state identity used for deduplication
+
+~~~bash
+./build/smac/planner_benchmark --compare-state-keys --timing --samples 12 \
+  --export-geometry state-key-flat.csv
+./build/smac/planner_benchmark --compare-state-keys --compare-turns --timing --samples 12 \
+  --export-geometry state-key-turns.csv
+python3 benchmarks/planner/plot_state_key_evaluation.py \
+  --input state-key-flat.csv --output flat
+python3 benchmarks/planner/plot_state_key_evaluation.py \
+  --input state-key-turns.csv --output turns
+~~~
+
+The four configurations share the same 0.5 m pose grid and heading bins,
+vehicle, inflated map, starting and goal poses, unimpended guide, expansion
+budget and goal tolerances. The `state_key_mode` column identifies the pose
+key, the pose with incoming motion direction, the pose with active guide index,
+or the pose with both. Each key governs best-cost pruning, the closed set and
+parent lookup during reconstruction. The active guide index is the one the node
+would use after advancing past a reached waypoint. The heuristic requests a goal
+connection only after a successor passes the deduplication checks.
+
+For each scene, preload one snapshot and run one warm-up per key. The four keys
+then share one timed block per sample, with a rotating order. The flat series
+uses the normal analytic connection policy on all 21 scenes. Adding
+`--compare-turns` selects four existing turn presets and allows analytic
+connections only near the goal. The three-way reference-path ablation remains
+a separate experiment.
+
+Use the common validator and report failures, including the expansion limit,
+alongside the result for each mode. Compare times on pairs with valid paths from
+both configurations. A direct analytic connection can finish with zero expansions
+before the key distinguishes any successors. The geometry CSV identifies the
+key for each route and guide from the first measured sample.
+The benchmark above uses aggregate search times. With detailed profiling, the
+early guide index calculation in expanded keys is outside the heuristic timer
+because it precedes deduplication.

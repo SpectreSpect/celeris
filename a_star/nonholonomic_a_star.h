@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <unordered_map>
 
 #include "../renderer/lines/line_instance.h"
 #include "footprint/footprint.h"
@@ -22,6 +23,7 @@
 #include "motion_direction_policy.h"
 #include "motion_trace.h"
 #include "reference_path_mode.h"
+#include "state_key_mode.h"
 #include "../math_utils.h"
 #include "a_star.h"
 
@@ -86,14 +88,31 @@ public:
         Footprint::SearchProfile footprint;
     };
 
+    struct StateKey {
+        uint64_t pose;
+        // The active guide index occupies the upper bits, and reverse motion uses bit zero.
+        uint64_t history = 0;
+
+        bool operator==(const StateKey&) const = default;
+    };
+
+    struct StateKeyHash {
+        std::size_t operator()(const StateKey& key) const noexcept {
+            constexpr uint64_t history_multiplier = 0x9e3779b97f4a7c15ULL;
+            return std::hash<uint64_t>{}(key.pose ^ (key.history * history_multiplier));
+        }
+    };
+
+    using ClosedStates = std::unordered_map<StateKey, NonholonomicAStarCell, StateKeyHash>;
+
     struct NonholonomicAStarState {
         std::priority_queue<
             NonholonomicAStarCell, 
             std::vector<NonholonomicAStarCell>, 
             NonholonomicByPriority
         > pq;
-        std::unordered_map<uint64_t, NonholonomicAStarCell> closed_heap;
-        std::unordered_map<uint64_t, float> g_score;
+        ClosedStates closed_heap;
+        std::unordered_map<StateKey, float, StateKeyHash> g_score;
         NonholonomicPos start_pos;
         NonholonomicPos end_pos;
         std::vector<NonholonomicPos> path;
@@ -105,6 +124,7 @@ public:
         std::vector<float> dubins_distance_to_end;
         uint64_t counter = 0;
         GoalConnectionMode goal_connection_mode = GoalConnectionMode::normal;
+        StateKeyMode state_key_mode = StateKeyMode::pose;
         bool reeds_shepp_shot_requested = false;
         SearchTermination termination = SearchTermination::not_finished;
     };
@@ -141,11 +161,10 @@ public:
         Footprint& footprint
     );
 
-    uint64_t state_key(const NonholonomicPos& s) const;
+    StateKey state_key(const NonholonomicPos& s) const;
     static float angle_diff(float a, float b);
     // DistToPathData max_unimpended_dist_to_path(glm::vec3 pos, std::vector<glm::ivec3>& path, int start_id = 0, glm::vec3 last_pos = glm::vec3(0, 0, 0), bool replace_last_pos = false);
     static int discretize_angle(float value, int num_bins);
-    float get_nonholonomic_f(NonholonomicPos& new_pos, NonholonomicPos end_pos, NonholonomicPos cur_pos);
     static bool almost_equal(
         NonholonomicPos a, 
         NonholonomicPos b, 
@@ -153,7 +172,7 @@ public:
         float max_goal_heading_error_radians,
         bool allow_flying_over_precipices);
     std::vector<NonholonomicPos> reconstruct_path(
-        const std::unordered_map<uint64_t, NonholonomicAStarCell>& closed_heap,
+        const ClosedStates& closed_heap,
         NonholonomicPos pos);
     std::vector<NonholonomicPos> simulate_motion(NonholonomicPos start_pos, int steer, int direction);
 
@@ -191,7 +210,8 @@ public:
         NonholonomicPos end_pos,
         SearchObserver* observer = nullptr,
         ReferencePathMode reference_path_mode = ReferencePathMode::unimpended,
-        GoalConnectionMode goal_connection_mode = GoalConnectionMode::normal);
+        GoalConnectionMode goal_connection_mode = GoalConnectionMode::normal,
+        StateKeyMode state_key_mode = StateKeyMode::pose);
     bool find_nonholomic_path_step();
 
     bool find_nonholomic_path(
@@ -230,6 +250,15 @@ private:
     void start_search_frontier();
 
     bool search_step(bool forward_only, int expansion_limit);
+
+    // Returns the distance to the parent's active waypoint, before any advancement.
+    float advance_guide_index(NonholonomicPos& new_pos, int parent_guide_index) const;
+
+    float get_nonholonomic_f(
+        NonholonomicPos& new_pos,
+        NonholonomicPos end_pos,
+        int parent_guide_index,
+        std::optional<float> distance_to_waypoint);
 
     bool ground_endpoint(NonholonomicPos& pose);
 

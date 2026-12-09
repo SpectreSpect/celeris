@@ -121,7 +121,8 @@ public:
         NonholonomicPos goal_pos,
         ReferencePathMode reference_path_mode = ReferencePathMode::unimpended,
         GoalConnectionMode goal_connection_mode = GoalConnectionMode::normal,
-        MotionDirectionPolicy direction_policy = MotionDirectionPolicy::allow_reverse);
+        MotionDirectionPolicy direction_policy = MotionDirectionPolicy::allow_reverse,
+        StateKeyMode state_key_mode = StateKeyMode::pose);
 
     // Applies to planners with live progress enabled. Zero lets an active search run full speed.
     void set_search_speed(uint32_t expansions_per_second);
@@ -206,6 +207,7 @@ private:
     ReferencePathMode m_requested_reference_path_mode = ReferencePathMode::unimpended;
     GoalConnectionMode m_requested_goal_connection_mode = GoalConnectionMode::normal;
     MotionDirectionPolicy m_requested_direction_policy = MotionDirectionPolicy::allow_reverse;
+    StateKeyMode m_requested_state_key_mode = StateKeyMode::pose;
 
     void planner_loop(VulkanSubmitContext submit_context);
     void plan_path(
@@ -215,6 +217,7 @@ private:
         ReferencePathMode reference_path_mode,
         GoalConnectionMode goal_connection_mode,
         MotionDirectionPolicy direction_policy,
+        StateKeyMode state_key_mode,
         uint64_t request_id);
 
     // The caller holds m_request_mutex.
