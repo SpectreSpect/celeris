@@ -9,7 +9,9 @@ struct PillarEntry {
     int chunk_x;
     int chunk_z;
     uint column;
-    int height;
+    int base;
+    int top;
+    uint is_obstacle;
 };
 
 layout(std430, binding = 3) readonly buffer PillarTable { PillarEntry pillars[]; };
@@ -31,7 +33,7 @@ bool before_column(PillarEntry entry, ivec2 chunk, uint column) {
     return entry.column < column;
 }
 
-int pillar_height(ivec2 chunk, uint column) {
+uint first_pillar(ivec2 chunk, uint column) {
     uint first = 0u;
     uint last = pillar_count;
     while (first < last) {
@@ -42,18 +44,33 @@ int pillar_height(ivec2 chunk, uint column) {
             last = middle;
         }
     }
-    if (first < pillar_count) {
-        PillarEntry entry = pillars[first];
-        if (entry.chunk_x == chunk.x && entry.chunk_z == chunk.y && entry.column == column) {
-            return entry.height;
-        }
+    return first;
+}
+
+bool matches_column(uint span, ivec2 chunk, uint column) {
+    if (span >= pillar_count) {
+        return false;
     }
-    return 0;
+    PillarEntry entry = pillars[span];
+    return entry.chunk_x == chunk.x && entry.chunk_z == chunk.y && entry.column == column;
+}
+
+bool has_obstacle(inout uint span, ivec2 chunk, uint column, int y) {
+    // On the host, overlapping and touching obstacle spans are merged and ordered by base.
+    while (matches_column(span, chunk, column)) {
+        PillarEntry entry = pillars[span];
+        if (entry.top > y) {
+            return entry.base <= y;
+        }
+        ++span;
+    }
+    return false;
 }
 
 void main() {
     uint id = generation_chunk_id();
     ivec3 position = terrain_chunk_position(id);
+    VoxelData air = VoxelData(pack_voxel_type_flags(0u, VOXEL_EASY_OVERWRITE_FLAG_BIT), 0u);
     VoxelData road = VoxelData(pack_voxel_type_flags(1u, VOXEL_VISABILITY_FLAG_BIT), 0x12161BFFu);
     uint flags = VOXEL_VISABILITY_FLAG_BIT | VOXEL_CURVATURE_LIMIT_EXCEEDED_BIT;
     VoxelData pillar = VoxelData(pack_voxel_type_flags(1u, flags), 0xFFFFFFFFu);
@@ -62,14 +79,36 @@ void main() {
     uint count = width * uint(chunk_size.z);
     for (uint i = gl_LocalInvocationIndex; i < count; i += gl_WorkGroupSize.x) {
         ivec2 local_xz = ivec2(i % width, i / width);
-        int height = pillar_height(position.xz, i);
-        write_terrain_column(
-            terrain_column_start(id, local_xz),
-            position.y * chunk_size.y,
-            height - 1,
-            road,
-            pillar,
-            height > 0 ? pillar : road
-        );
+        uint span = first_pillar(position.xz, i);
+        if (!matches_column(span, position.xz, i)) {
+            write_terrain_column(
+                terrain_column_start(id, local_xz),
+                position.y * chunk_size.y,
+                -1,
+                road,
+                road,
+                road
+            );
+            continue;
+        }
+
+        int support_top = 0;
+        if (pillars[span].is_obstacle == 0u) {
+            support_top = pillars[span].top;
+            ++span;
+        }
+        uint index = terrain_column_start(id, local_xz);
+        for (int local_y = 0; local_y < chunk_size.y; ++local_y) {
+            int y = position.y * chunk_size.y + local_y;
+            bool obstacle = has_obstacle(span, position.xz, i, y);
+            bool support = y < support_top;
+            VoxelData voxel = obstacle ? pillar : (support ? road : air);
+            if (local_y == chunk_size.y - 1 && (obstacle || support) &&
+                (y + 1 < support_top || has_obstacle(span, position.xz, i, y + 1))) {
+                voxel.type_flags |= VOXEL_TERRAIN_CONTINUES_ABOVE_BIT << VOXEL_TYPE_BITS;
+            }
+            voxels[index] = voxel;
+            index += width;
+        }
     }
 }

@@ -278,10 +278,10 @@ public:
         const terrain::Settings& settings);
 
     /*
-        Stream a road whose upper face lies at Y = 0. Pillars use absolute voxel
-        indices and nonnegative heights. Overlapping pillars form their union.
+        Stream a road whose base surface lies at Y = 0. The supplied spans use
+        absolute voxel indices and can raise the support surface or add obstacles.
         The input is borrowed for this call. An optional absolute camera position
-        places the view in the same world as the pillars, keeping its orientation.
+        places the view in the same world as the spans, keeping its orientation.
     */
     void update_flat_terrain(
         Window& window,

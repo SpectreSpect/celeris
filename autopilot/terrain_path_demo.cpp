@@ -36,7 +36,8 @@ namespace {
 
     bool set_pillar(std::vector<terrain::Pillar>& pillars, terrain::Pillar pillar) {
         for (auto& existing : pillars) {
-            if (existing.x != pillar.x || existing.z != pillar.z) {
+            if (existing.x != pillar.x || existing.z != pillar.z ||
+                existing.base != pillar.base || existing.is_support != pillar.is_support) {
                 continue;
             }
             if (existing.height == pillar.height) {

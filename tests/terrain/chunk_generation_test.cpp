@@ -1,3 +1,4 @@
+#include <array>
 #include <cstdint>
 #include <iostream>
 #include <memory>
@@ -177,12 +178,44 @@ namespace {
             throw std::runtime_error("Regenerated terrain produced no visible meshes");
         }
     }
+
+    void check_flat_vertical_spans() {
+        VoxelGridFixture fixture(terrain_test::test_grid_desc());
+        auto& grid = fixture.grid();
+        Camera camera({1, 1, 1});
+        constexpr std::array spans{
+            terrain::Pillar{.x = 0, .z = 0, .height = 1, .base = 3},
+            terrain::Pillar{.x = 0, .z = 1, .height = 1, .base = 1},
+            terrain::Pillar{.x = 0, .z = 0, .height = 1, .is_support = true},
+            terrain::Pillar{.x = 0, .z = 1, .height = 2, .is_support = true}
+        };
+        grid.update_flat_terrain(fixture.window(), camera, spans);
+
+        constexpr uint32_t road_color = 0x12161BFFu;
+        constexpr uint32_t obstacle_color = 0xFFFFFFFFu;
+        expect_voxel(grid, {0, 0, 0}, road_color, true, "Raised support was not generated");
+        expect_voxel(grid, {0, 1, 0}, 0, false, "The raised road filled the empty clearance");
+        expect_voxel(grid, {0, 2, 0}, 0, false, "The roof extended into the clearance");
+        expect_voxel(grid, {0, 3, 0}, obstacle_color, true, "The roof was not generated");
+        expect_voxel(grid, {0, 0, 1}, road_color, true, "Overlap removed the lower support");
+        expect_voxel(grid, {0, 1, 1}, obstacle_color, true, "Support masked an obstacle");
+        if (read_voxel(grid, {0, 0, 0}).exceeds_curvature_limit() ||
+            !read_voxel(grid, {0, 3, 0}).exceeds_curvature_limit()) {
+            throw std::runtime_error("The raised road or roof received the wrong surface flags");
+        }
+
+        grid.update_flat_terrain(fixture.window(), camera, {});
+        expect_voxel(grid, {0, -1, 0}, road_color, true, "Reset removed the base road");
+        expect_voxel(grid, {0, 0, 0}, 0, false, "Reset retained the raised support");
+        expect_voxel(grid, {0, 3, 0}, 0, false, "Reset retained the roof");
+    }
 }
 
 int main() {
     try {
         check_sensor_chunk_generation();
         check_perlin_chunk_generation();
+        check_flat_vertical_spans();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

@@ -1616,7 +1616,8 @@ namespace {
         std::string failures;
         for (const auto& group : planner_test_scene::groups()) {
             for (const auto& choice : group.scenes) {
-                if (choice.preset == planner_test_scene::Preset::guide_corner) {
+                if (choice.preset == planner_test_scene::Preset::guide_corner ||
+                    planner_test_scene::is_vertical_clearance(choice.preset)) {
                     continue;
                 }
                 const auto scene = planner_test_scene::make(choice.preset);

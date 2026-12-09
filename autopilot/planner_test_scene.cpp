@@ -92,13 +92,37 @@ namespace planner_test_scene {
             }
         };
 
+        constexpr std::array vertical_clearance{
+            Choice{
+                Preset::vertical_flat_open,
+                "Flat floor, open corridor",
+                "Drive through the open corridor on the reference floor."
+            },
+            Choice{
+                Preset::vertical_flat_roof,
+                "Flat floor, 3 m clearance",
+                "Pass below a roof 3 m above the reference floor."
+            },
+            Choice{
+                Preset::vertical_step_open,
+                "Raised floor, open corridor",
+                "Cross a 0.5 m platform with clear space above it."
+            },
+            Choice{
+                Preset::vertical_step_roof,
+                "Raised floor, 2.5 m clearance",
+                "The platform reduces the clearance under the roof to 2.5 m."
+            }
+        };
+
         constexpr std::array catalog{
             Group{"Basics", basics},
             Group{"Parking", parking},
             Group{"Tight maneuvers", maneuvers},
             Group{"Right-angle turn", right_angle_turns},
             Group{"Planner checks", checks},
-            Group{"Enclosure detour", chamber_detours}
+            Group{"Enclosure detour", chamber_detours},
+            Group{"Vertical clearance", vertical_clearance}
         };
 
         // Half-open footprints in metres. Convert each edge once to an exact voxel boundary.
@@ -168,6 +192,15 @@ namespace planner_test_scene {
             Wall{-7, 2.5f, 8, 8}
         };
 
+        constexpr std::array clearance_walls{
+            Wall{-5, -7, 5, -3},
+            Wall{-5, 3, 5, 7}
+        };
+        // Along the direct route, the rear axle reaches the platform before the nose
+        // reaches the roof. Both ends of the route remain on the reference floor.
+        constexpr Wall clearance_platform{-8, -3, 8, 3};
+        constexpr Wall clearance_roof{-2, -3, 2, 3};
+
         constexpr std::array chamber_walls{
             Wall{-13, -5, 14, -4},
             Wall{-13, 4, 14, 5},
@@ -203,7 +236,19 @@ namespace planner_test_scene {
             Pose start;
             Pose goal;
             std::span<const Wall> walls;
+            bool raised_floor = false;
+            bool roof = false;
         };
+
+        Layout vertical_clearance_layout(bool raised_floor, bool roof) {
+            return {
+                {{-20.75, 0.25}, 0.0f},
+                {{20.75, 0.25}, 0.0f},
+                clearance_walls,
+                raised_floor,
+                roof
+            };
+        }
 
         /*
             A forward-only reference for all three variants runs straight to (-0.25, -7.75).
@@ -331,23 +376,47 @@ namespace planner_test_scene {
                         {{0.25, 4.25}, std::numbers::pi_v<float> / 2},
                         guide_corner_walls
                     };
+                case Preset::vertical_flat_open:
+                    return vertical_clearance_layout(false, false);
+                case Preset::vertical_flat_roof:
+                    return vertical_clearance_layout(false, true);
+                case Preset::vertical_step_open:
+                    return vertical_clearance_layout(true, false);
+                case Preset::vertical_step_roof:
+                    return vertical_clearance_layout(true, true);
             }
             throw std::invalid_argument("Unknown planner test scene");
         }
 
         auto column_key(const terrain::Pillar& pillar) {
-            return std::tie(pillar.z, pillar.x);
+            return std::tie(pillar.z, pillar.x, pillar.base, pillar.is_support, pillar.height);
         }
 
-        std::vector<terrain::Pillar> make_pillars(std::span<const Wall> walls) {
-            constexpr int height = grid_edge(3.0f);
-            std::vector<terrain::Pillar> pillars;
-            for (const Wall& wall : walls) {
-                for (int z = wall.min_z; z < wall.max_z; ++z) {
-                    for (int x = wall.min_x; x < wall.max_x; ++x) {
-                        pillars.push_back({x, z, height});
-                    }
+        void append_spans(
+            std::vector<terrain::Pillar>& pillars,
+            const Wall& footprint,
+            int height,
+            int base = 0,
+            bool is_support = false)
+        {
+            for (int z = footprint.min_z; z < footprint.max_z; ++z) {
+                for (int x = footprint.min_x; x < footprint.max_x; ++x) {
+                    pillars.push_back({x, z, height, base, is_support});
                 }
+            }
+        }
+
+        std::vector<terrain::Pillar> make_pillars(const Layout& definition) {
+            constexpr int wall_height = grid_edge(3.0f);
+            std::vector<terrain::Pillar> pillars;
+            for (const Wall& wall : definition.walls) {
+                append_spans(pillars, wall, wall_height);
+            }
+            if (definition.raised_floor) {
+                append_spans(pillars, clearance_platform, grid_edge(0.5f), 0, true);
+            }
+            if (definition.roof) {
+                append_spans(pillars, clearance_roof, grid_edge(0.5f), grid_edge(3.0f));
             }
 
             std::ranges::sort(pillars, {}, column_key);
@@ -377,8 +446,13 @@ namespace planner_test_scene {
         return turn != right_angle_turns.end();
     }
 
+    bool is_vertical_clearance(Preset preset) {
+        const auto choice = std::ranges::find(vertical_clearance, preset, &Choice::preset);
+        return choice != vertical_clearance.end();
+    }
+
     Scene make(Preset preset) {
         const auto definition = layout(preset);
-        return {definition.start, definition.goal, make_pillars(definition.walls)};
+        return {definition.start, definition.goal, make_pillars(definition)};
     }
 }

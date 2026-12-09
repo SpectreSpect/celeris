@@ -29,7 +29,11 @@ namespace planner_test_scene {
         chamber_detour_offset,
         chamber_corner,
         chamber_same_side,
-        chamber_detour_heading_minus
+        chamber_detour_heading_minus,
+        vertical_flat_open,
+        vertical_flat_roof,
+        vertical_step_open,
+        vertical_step_roof
     };
 
     inline constexpr float voxel_size = 0.5f;
@@ -54,6 +58,9 @@ namespace planner_test_scene {
     [[nodiscard]]
     bool is_right_angle_turn(Preset preset);
 
+    [[nodiscard]]
+    bool is_vertical_clearance(Preset preset);
+
     struct Pose {
         glm::dvec2 position; // Absolute X/Z in metres at the rear axle.
         float heading; // Radians from +X towards +Z.
@@ -66,9 +73,9 @@ namespace planner_test_scene {
     };
 
     /*
-        Return fresh editable data for the preset on a flat Y=0 surface.
-        Pillar coordinates and heights are in 0.5 m voxels. Each column occurs
-        at most once, including at a junction of walls.
+        Return fresh editable data for the preset on a Y=0 base surface.
+        Span coordinates are in 0.5 m voxels. A column can contain several
+        spans, for example a raised support surface and a roof above it.
     */
     [[nodiscard]]
     Scene make(Preset preset);

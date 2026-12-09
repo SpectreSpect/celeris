@@ -37,7 +37,7 @@ namespace planning {
     };
 
     /*
-        Runs the installed Nav2 Smac Hybrid-A* search on a flat binary voxel map.
+        Runs the installed Nav2 Smac Hybrid-A* search on a binary 2D costmap.
         Use one sequential runner at a time because Nav2 Humble shares Hybrid state
         between search instances. Load a scene before planning, and keep it loaded for
         the duration of a request.
@@ -52,7 +52,8 @@ namespace planning {
 
         ~SmacRunner();
 
-        // Pillars use absolute indices at the test-scene resolution. Planning poses are local.
+    // Project obstacle spans against the body above each column's declared support height.
+    // Pillars use absolute voxel indices. Planning poses are local.
         void load(std::span<const terrain::Pillar> pillars, const SmacGridView& view);
 
         /*

@@ -19,14 +19,20 @@ namespace terrain {
             int32_t chunk_x;
             int32_t chunk_z;
             uint32_t column;
-            int32_t height;
+            int32_t base;
+            int32_t top;
+            uint32_t is_obstacle;
+
+            auto column_material() const noexcept {
+                return std::tuple(chunk_x, chunk_z, column, is_obstacle);
+            }
 
             auto key() const noexcept {
-                return std::tuple(chunk_x, chunk_z, column);
+                return std::tuple(chunk_x, chunk_z, column, is_obstacle, base);
             }
         };
 
-        static_assert(sizeof(PillarEntry) == 16);
+        static_assert(sizeof(PillarEntry) == 24);
 
         struct LocalAxis {
             int32_t chunk;
@@ -70,21 +76,32 @@ namespace terrain {
     {
         std::vector<PillarEntry> entries;
         for (const auto& pillar : pillars) {
-            if (pillar.height < 0) {
-                throw std::invalid_argument("Pillar height cannot be negative");
+            if (pillar.height < 0 || pillar.base < 0 ||
+                pillar.top() > std::numeric_limits<int32_t>::max() ||
+                (pillar.is_support && pillar.base != 0)) {
+                throw std::invalid_argument("Invalid vertical terrain span");
             }
             const auto x = local_axis(pillar.x, chunk_size.x, origin_chunks.x);
             const auto z = local_axis(pillar.z, chunk_size.z, origin_chunks.y);
             if (pillar.height > 0 && x && z) {
                 const uint32_t column = z->voxel * chunk_size.x + x->voxel;
-                entries.push_back({x->chunk, z->chunk, column, pillar.height});
+                entries.push_back({
+                    x->chunk,
+                    z->chunk,
+                    column,
+                    pillar.base,
+                    static_cast<int32_t>(pillar.top()),
+                    pillar.is_support ? 0u : 1u
+                });
             }
         }
         std::ranges::sort(entries, {}, &PillarEntry::key);
         std::size_t count = 0;
         for (const auto& entry : entries) {
-            if (count > 0 && entries[count - 1].key() == entry.key()) {
-                entries[count - 1].height = std::max(entries[count - 1].height, entry.height);
+            if (count > 0 &&
+                entries[count - 1].column_material() == entry.column_material() &&
+                entry.base <= entries[count - 1].top) {
+                entries[count - 1].top = std::max(entries[count - 1].top, entry.top);
             } else {
                 entries[count++] = entry;
             }

@@ -50,6 +50,41 @@ Compare planning times on paired valid paths. Report validation failures and
 search limits separately, with their elapsed times understood as time to that
 outcome. Use the same Release build and default options for both planners.
 
+### Reference and vertical-clearance evaluation
+
+~~~bash
+./build/smac/planner_benchmark --compare-smac --timing --export-geometry flat.csv
+./build/smac/planner_benchmark --compare-turns --without-guide --timing --samples 9 \
+  --export-geometry guide.csv
+./build/smac/planner_benchmark --compare-smac --vertical-clearance --timing --samples 10 \
+  --export-geometry vertical.csv
+./build/smac/planner_benchmark --compare-smac --vertical-clearance --rectangular-footprint \
+  --export-geometry vertical-rectangular.csv
+python3 benchmarks/planner/plot_reference_evaluation.py \
+  --flat flat.csv --guide guide.csv --volume vertical.csv --output figures
+~~~
+
+The guide comparison keeps the grid reachability check and permits analytic
+connections only near the goal across all three modes. The third mode uses
+horizontal goal distance as its heuristic and supplies no guide points. The
+timed cases rotate execution order and keep the voxel snapshot loaded.
+
+The vertical-clearance group uses shared voxel spans for the floor platform and
+overhead obstacle. Smac receives a 2D costmap where an obstacle span blocks its
+column when it overlaps the vehicle height above the support in that column.
+The benchmark lifts a Smac path onto the declared support and retains the native
+heights from VoxNav. An independent validator checks both reported heights and a
+support-lifted copy using an upright yaw-oriented body prism and the original
+obstacle spans. It permits a one-voxel step and a height transition within one
+voxel of a support boundary. Route lengths are measured in X/Z. The optional
+rectangular-footprint run uses the existing direct body checks and includes any
+on-demand chunk reads. Its time belongs to that separate configuration.
+
+Geometry exports include the exact scene spans, endpoint poses, first measured
+route and VoxNav guide points. The figure script uses Matplotlib and generates
+PNG and SVG files with the same axes within each scene. Its summaries report
+timing and search counters for every outcome and path metrics for valid paths.
+
 Both runners use the same scene, 0.5 m cells, rear-axle start and goal poses, vehicle
 geometry, minimum turning radius, and a 5,000-expansion limit. The Smac run uses
 `REEDS_SHEPP`, 72 heading bins (5°), a polygon footprint, and its analytic goal connection.

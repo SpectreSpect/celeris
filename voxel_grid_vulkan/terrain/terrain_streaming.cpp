@@ -357,11 +357,15 @@ void VoxelGrid::update_flat_terrain(
     auto update = prepare_terrain_update(camera, aspect, changed, world_view);
     if (m_params.terrain_footprint_inflation &&
         update.changes_chunks() && !m_generation.has_additional_stages()) {
-        int max_height = 0;
+        std::int64_t top = 0;
         for (const auto& pillar : pillars) {
-            max_height = std::max(max_height, pillar.height);
+            if (pillar.height > 0) {
+                top = std::max(top, pillar.top());
+            }
         }
-        update.max_source_y = max_height - 1;
+        update.max_source_y = static_cast<int>(
+            std::min(top - 1, std::int64_t{std::numeric_limits<int>::max()})
+        );
     }
 
     Pillars next;

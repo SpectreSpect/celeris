@@ -785,11 +785,13 @@ void NonholonomicAStar::initialize(
         reference_points = shortcut_points;
     }
 
-    m_state.unimpended_astar_positions = prepare_unimpended_points(
-        reference_points,
-        start_pos,
-        end_pos
-    );
+    if (reference_path_mode != ReferencePathMode::none) {
+        m_state.unimpended_astar_positions = prepare_unimpended_points(
+            reference_points,
+            start_pos,
+            end_pos
+        );
+    }
 
     const float desired_distance_from_last = 5.0f;
     const float min_segment_length = 2.0f;

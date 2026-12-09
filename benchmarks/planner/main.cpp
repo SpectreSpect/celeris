@@ -1,10 +1,12 @@
 #include <array>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <locale>
 #include <numbers>
 #include <optional>
@@ -13,10 +15,12 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "path_metrics.h"
 #include "preset_runner.h"
+#include "volume_path_metrics.h"
 
 #ifdef CELERIS_HAS_SMAC
 #include "autopilot/smac_runner.h"
@@ -36,6 +40,10 @@ namespace planner_benchmark {
             bool compare_turns = false;
             bool compare_smac = false;
             bool timing = false;
+            bool vertical_clearance = false;
+            bool without_guide = false;
+            bool export_geometry = false;
+            int samples = timing_samples;
             Footprint::CollisionMode footprint = default_footprint;
             bool no_reference_clearance = false;
             bool batch_chunk_reads = false;
@@ -46,7 +54,9 @@ namespace planner_benchmark {
         void print_usage(std::ostream& out) {
             out << "Usage: planner_benchmark [--compare-turns] [--compare-smac] [--timing] "
                 "[--rectangular-footprint | --legacy-footprint] [--no-reference-clearance] "
-                "[--batch-chunk-reads] [--profile-nonholonomic] [--prefer-forward] <output.csv>\n"
+                "[--batch-chunk-reads] [--profile-nonholonomic] [--prefer-forward] "
+                "[--vertical-clearance] [--without-guide] [--samples N] "
+                "[--export-geometry] <output.csv>\n"
                 "By default runs all flat presets with the unimpended path and inflated GPU map.\n"
                 "--compare-turns runs both reference modes on each right-angle preset "
                 "with Reeds–Shepp connections allowed only near the goal.\n"
@@ -54,6 +64,11 @@ namespace planner_benchmark {
                 "(requires CELERIS_BUILD_SMAC_BENCHMARK=ON).\n"
                 "--compare-smac --timing runs " << timing_samples << " pairs per scene "
                 "with both maps prepared before timing. Use the default planner settings.\n"
+                "--compare-turns --timing measures both guide modes with prepared maps.\n"
+                "--without-guide adds a run without guide following to --compare-turns.\n"
+                "--vertical-clearance selects the four platform and roof scenes.\n"
+                "--samples sets the number of measured requests per case in timing mode.\n"
+                "--export-geometry writes scene and route coordinates to <output.csv>.geometry.csv.\n"
                 "--rectangular-footprint uses swept rectangular body checks for VoxNav-GPU.\n"
                 "--legacy-footprint uses the uninflated centerline check for VoxNav-GPU.\n"
                 "--no-reference-clearance disables the wall clearance for the VoxNav-GPU guide.\n"
@@ -72,6 +87,7 @@ namespace planner_benchmark {
             }
 
             Options options{.output = argv[argc - 1]};
+            bool custom_samples = false;
             if (options.output.empty() || options.output.starts_with("--")) {
                 return std::nullopt;
             }
@@ -83,6 +99,21 @@ namespace planner_benchmark {
                     options.compare_smac = true;
                 } else if (flag == "--timing" && !options.timing) {
                     options.timing = true;
+                } else if (flag == "--vertical-clearance" && !options.vertical_clearance) {
+                    options.vertical_clearance = true;
+                } else if (flag == "--without-guide" && !options.without_guide) {
+                    options.without_guide = true;
+                } else if (flag == "--export-geometry" && !options.export_geometry) {
+                    options.export_geometry = true;
+                } else if (flag == "--samples" && !custom_samples && i + 1 < argc - 1) {
+                    const std::string_view value = argv[++i];
+                    const auto end = value.data() + value.size();
+                    const auto parsed = std::from_chars(value.data(), end, options.samples);
+                    if (parsed.ec != std::errc{} || parsed.ptr != end || options.samples <= 0 ||
+                        options.samples == std::numeric_limits<int>::max()) {
+                        return std::nullopt;
+                    }
+                    custom_samples = true;
                 } else if (flag == "--rectangular-footprint" &&
                     options.footprint == default_footprint) {
                     options.footprint = Footprint::CollisionMode::terrain_vehicle_bounds;
@@ -102,8 +133,14 @@ namespace planner_benchmark {
                     return std::nullopt;
                 }
             }
+            if ((custom_samples && !options.timing) ||
+                (options.without_guide && !options.compare_turns) ||
+                (options.vertical_clearance && options.compare_turns)) {
+                return std::nullopt;
+            }
             if (options.timing &&
-                (!options.compare_smac || options.compare_turns ||
+                ((!options.compare_smac && !options.compare_turns) ||
+                 (options.compare_smac && options.compare_turns) ||
                  options.footprint != default_footprint || options.no_reference_clearance ||
                  options.batch_chunk_reads ||
                  options.motion_direction_policy != MotionDirectionPolicy::allow_reverse)) {
@@ -175,6 +212,8 @@ namespace planner_benchmark {
             std::optional<int> sample;
             std::optional<double> initialize_ms;
             std::optional<double> plain_astar_ms;
+            std::vector<VolumePathPoint> route;
+            std::vector<NonholonomicPos> guide;
         };
 
         struct PlannerProfile {
@@ -199,6 +238,18 @@ namespace planner_benchmark {
             throw std::logic_error("Unknown VoxNav-GPU footprint mode.");
         }
 
+        std::string_view reference_name(ReferencePathMode mode) {
+            switch (mode) {
+                case ReferencePathMode::unimpended:
+                    return "unimpended";
+                case ReferencePathMode::raw_a_star:
+                    return "raw_a_star";
+                case ReferencePathMode::none:
+                    return "none";
+            }
+            throw std::logic_error("Unknown guide mode.");
+        }
+
         PlannerProfile voxnav_profile(
             ReferencePathMode mode,
             GoalConnectionMode connection,
@@ -207,7 +258,7 @@ namespace planner_benchmark {
         {
             return {
                 voxnav_planner_name(options.footprint),
-                mode == ReferencePathMode::unimpended ? "unimpended" : "raw_a_star",
+                reference_name(mode),
                 connection == GoalConnectionMode::near_goal_only ? "near_goal_only" : "normal",
                 preferred_reference_clearance_m,
                 options.batch_chunk_reads,
@@ -238,17 +289,23 @@ namespace planner_benchmark {
             return "unknown_termination";
         }
 
-        std::vector<PathPoint> convert_route(std::span<const NonholonomicPos> route) {
-            std::vector<PathPoint> path;
+        std::vector<VolumePathPoint> convert_route(
+            std::span<const NonholonomicPos> route,
+            bool volume)
+        {
+            std::vector<VolumePathPoint> path;
             path.reserve(route.size());
             for (const auto& point : route) {
-                if (!std::isfinite(point.pos.y) || std::abs(point.pos.y) > 0.01f) {
-                    throw std::invalid_argument("A route sample is off the flat surface.");
+                if (!std::isfinite(point.pos.y) || (!volume && std::abs(point.pos.y) > 0.01f)) {
+                    throw std::invalid_argument("A route sample has an invalid height.");
                 }
                 if (point.dir != -1 && point.dir != 1) {
                     throw std::invalid_argument("A route sample has an invalid direction.");
                 }
-                path.push_back({{{point.pos.x, point.pos.z}, point.theta}, int(point.dir)});
+                path.push_back({
+                    {{{point.pos.x, point.pos.z}, point.theta}, int(point.dir)},
+                    point.pos.y
+                });
             }
             return path;
         }
@@ -269,20 +326,27 @@ namespace planner_benchmark {
 
         void validate_path(
             Run& run,
-            std::span<const PathPoint> path,
             const planner_test_scene::Scene& scene,
-            const VehicleGeometry& vehicle)
+            const VehicleGeometry& vehicle,
+            bool volume)
         {
             const auto start = Clock::now();
+            const Pose source{scene.start.position, scene.start.heading};
+            const Pose goal{scene.goal.position, scene.goal.heading};
+            constexpr auto resolution = planner_test_scene::voxel_size;
             try {
-                run.path = measure_path(
-                    path,
-                    {scene.start.position, scene.start.heading},
-                    {scene.goal.position, scene.goal.heading},
-                    vehicle,
-                    scene.pillars,
-                    planner_test_scene::voxel_size
-                );
+                if (volume) {
+                    run.path = measure_volume_path(
+                        run.route, source, goal, vehicle, scene.pillars, resolution
+                    );
+                } else {
+                    std::vector<PathPoint> planar;
+                    planar.reserve(run.route.size());
+                    for (const auto& point : run.route) {
+                        planar.push_back(point.planar);
+                    }
+                    run.path = measure_path(planar, source, goal, vehicle, scene.pillars, resolution);
+                }
                 const auto reason = invalid_path_reason(*run.path);
                 run.status = reason ? "invalid_path" : "valid_path";
                 run.details = reason ? reason : "";
@@ -299,9 +363,10 @@ namespace planner_benchmark {
             ReferencePathMode mode,
             GoalConnectionMode connection,
             MotionDirectionPolicy motion_direction_policy,
-            double scene_load_ms)
+            double scene_load_ms,
+            bool volume)
         {
-            const auto result = runner.plan(
+            auto result = runner.plan(
                 scene.start,
                 scene.goal,
                 mode,
@@ -330,14 +395,15 @@ namespace planner_benchmark {
             run.unimpended_path_ms = result.unimpended_path_time_ms;
             run.plain_astar_points = result.plain_astar_path.path.size();
             run.reference_waypoints = result.unimpended_path.size();
+            run.guide = std::move(result.unimpended_path);
             if (result.nonholonomic_astar_path.empty()) {
                 return run;
             }
 
             const auto conversion_start = Clock::now();
             try {
-                const auto path = convert_route(result.nonholonomic_astar_path);
-                validate_path(run, path, scene, runner.vehicle());
+                run.route = convert_route(result.nonholonomic_astar_path, volume);
+                validate_path(run, scene, runner.vehicle(), volume);
             } catch (const std::invalid_argument& error) {
                 run.status = "invalid_path";
                 run.details = error.what();
@@ -389,7 +455,8 @@ namespace planner_benchmark {
         Run run_smac(
             SmacRunner& runner,
             const planner_test_scene::Scene& scene,
-            const VehicleGeometry& vehicle)
+            const VehicleGeometry& vehicle,
+            bool volume)
         {
             const auto result = runner.plan(
                 {scene.start.position, scene.start.heading},
@@ -404,7 +471,24 @@ namespace planner_benchmark {
                 .details = result.error
             };
             if (result.termination == SmacTermination::found) {
-                validate_path(run, result.path, scene, vehicle);
+                const auto conversion_start = Clock::now();
+                try {
+                    if (volume) {
+                        run.route = lift_path_to_support(
+                            result.path, scene.pillars, planner_test_scene::voxel_size
+                        );
+                    } else {
+                        run.route.reserve(result.path.size());
+                        for (const auto& point : result.path) {
+                            run.route.push_back({point, 0.0});
+                        }
+                    }
+                    validate_path(run, scene, vehicle, volume);
+                } catch (const std::invalid_argument& error) {
+                    run.status = "invalid_path";
+                    run.details = error.what();
+                    run.validation_ms = Milliseconds(Clock::now() - conversion_start).count();
+                }
             }
             return run;
         }
@@ -483,7 +567,79 @@ namespace planner_benchmark {
             out << '\n';
         }
 
-#ifdef CELERIS_HAS_SMAC
+        void write_geometry(
+            std::ostream& out,
+            std::string_view scene,
+            std::string_view planner,
+            std::string_view reference,
+            std::string_view kind,
+            double x,
+            double y,
+            double z,
+            double value,
+            int flag)
+        {
+            CsvRow row(out);
+            row.field(scene);
+            row.field(planner);
+            row.field(reference);
+            row.field(kind);
+            row.field(x);
+            row.field(y);
+            row.field(z);
+            row.field(value);
+            row.field(flag);
+            out << '\n';
+        }
+
+        void write_scene_geometry(
+            std::ostream& out,
+            std::string_view name,
+            const planner_test_scene::Scene& scene,
+            const VehicleGeometry& vehicle)
+        {
+            constexpr auto resolution = double(planner_test_scene::voxel_size);
+            write_geometry(
+                out, name, "", "", "dimensions", vehicle.size.x, vehicle.size.y, vehicle.size.z,
+                resolution, 0
+            );
+            write_geometry(
+                out, name, "", "", "start",
+                scene.start.position.x, 0.0, scene.start.position.y, scene.start.heading, 0
+            );
+            write_geometry(
+                out, name, "", "", "goal",
+                scene.goal.position.x, 0.0, scene.goal.position.y, scene.goal.heading, 0
+            );
+            for (const auto& pillar : scene.pillars) {
+                write_geometry(
+                    out, name, "", "", "span", pillar.x * resolution, pillar.base * resolution,
+                    pillar.z * resolution, pillar.top() * resolution, pillar.is_support
+                );
+            }
+        }
+
+        void write_run_geometry(
+            std::ostream& out,
+            std::string_view name,
+            const PlannerProfile& profile,
+            const Run& run)
+        {
+            for (const auto& point : run.route) {
+                write_geometry(
+                    out, name, profile.planner, profile.reference_mode, "route",
+                    point.planar.pose.position.x, point.height_m, point.planar.pose.position.y,
+                    point.planar.pose.heading, point.planar.direction
+                );
+            }
+            for (const auto& point : run.guide) {
+                write_geometry(
+                    out, name, profile.planner, profile.reference_mode, "guide",
+                    point.pos.x, point.pos.y, point.pos.z, point.theta, 0
+                );
+            }
+        }
+
         void require_measured_run(const Run& run) {
             if (!run.plan_ms || run.termination == "error") {
                 throw std::runtime_error("Planner did not complete a timing sample: " + run.details);
@@ -496,56 +652,9 @@ namespace planner_benchmark {
             }
         }
 
-        void run_timing_scene(
-            std::ostream& out,
-            const planner_test_scene::Group& group,
-            const planner_test_scene::Choice& choice,
-            const planner_test_scene::Scene& scene,
-            PresetRunner& voxnav,
-            SmacRunner& smac,
-            const PlannerProfile& profile,
-            double voxnav_load_ms)
-        {
-            const double smac_load_ms = load_smac_scene(smac, scene);
-            const auto start = Clock::now();
-            voxnav.preload_voxel_cache();
-            const double preload_ms = Milliseconds(Clock::now() - start).count();
-
-            for (int sample = 0; sample <= timing_samples; ++sample) {
-                const bool smac_first = sample % 2 == 0;
-                Run smac_run;
-                if (smac_first) {
-                    smac_run = run_smac(smac, scene, voxnav.vehicle());
-                }
-                auto voxnav_run = run_voxnav(
-                    voxnav,
-                    scene,
-                    ReferencePathMode::unimpended,
-                    GoalConnectionMode::normal,
-                    MotionDirectionPolicy::allow_reverse,
-                    voxnav_load_ms
-                );
-                if (!smac_first) {
-                    smac_run = run_smac(smac, scene, voxnav.vehicle());
-                }
-                require_measured_run(voxnav_run);
-                require_measured_run(smac_run);
-                if (sample == 0) {
-                    continue; // One independent warm-up per planner.
-                }
-
-                voxnav_run.sample = sample;
-                voxnav_run.voxel_preload_ms = preload_ms;
-                smac_run.sample = sample;
-                smac_run.scene_load_ms = smac_load_ms;
-                write_run(out, group, choice, profile, voxnav_run);
-                write_run(out, group, choice, smac_profile, smac_run);
-            }
-        }
-#endif
     }
 
-    void run_benchmark(std::ostream& out, const Options& options) {
+    void run_benchmark(std::ostream& out, std::ostream* geometry, const Options& options) {
         out << "group,scene,expected_path,planner,reference_mode,goal_connection_mode,"
             "goal_position_tolerance_m,goal_heading_tolerance_rad,termination,status,plan_ms,"
             "validation_ms,expanded_states,unimpended_path_ms,plain_astar_points,"
@@ -564,12 +673,14 @@ namespace planner_benchmark {
 
         constexpr std::array modes{
             ReferencePathMode::unimpended,
-            ReferencePathMode::raw_a_star
+            ReferencePathMode::raw_a_star,
+            ReferencePathMode::none
         };
-        const auto active_modes = std::span(modes).first(options.compare_turns ? modes.size() : 1);
+        const auto mode_count = options.without_guide ? 3u : (options.compare_turns ? 2u : 1u);
+        const auto active_modes = std::span(modes).first(mode_count);
         const auto footprint = options.footprint;
         const bool use_reference_clearance = !options.no_reference_clearance &&
-            footprint != Footprint::CollisionMode::inflated_map;
+            !options.vertical_clearance && footprint != Footprint::CollisionMode::inflated_map;
         PresetRunner runner(
             PresetRunner::GoalAcceptance::tolerance,
             footprint,
@@ -593,11 +704,13 @@ namespace planner_benchmark {
 #endif
         for (const auto& group : planner_test_scene::groups()) {
             for (const auto& choice : group.scenes) {
+                const bool volume = planner_test_scene::is_vertical_clearance(choice.preset);
                 const bool right_angle = planner_test_scene::is_right_angle_turn(choice.preset);
-                if (options.compare_turns && !right_angle) {
+                if (volume != options.vertical_clearance ||
+                    (options.compare_turns && !right_angle)) {
                     continue;
                 }
-                const auto connection = right_angle && !options.timing
+                const auto connection = right_angle && (!options.timing || options.compare_turns)
                     ? GoalConnectionMode::near_goal_only
                     : GoalConnectionMode::normal;
                 auto profile = voxnav_profile(active_modes.front(), connection, clearance, options);
@@ -606,39 +719,74 @@ namespace planner_benchmark {
                     const auto load_start = Clock::now();
                     runner.load(scene);
                     const auto scene_load_ms = Milliseconds(Clock::now() - load_start).count();
-#ifdef CELERIS_HAS_SMAC
+                    if (geometry) {
+                        write_scene_geometry(*geometry, choice.name, scene, runner.vehicle());
+                    }
+                    std::optional<double> preload_ms;
                     if (options.timing) {
-                        run_timing_scene(
-                            out, group, choice, scene, runner, *smac, profile, scene_load_ms
-                        );
-                        continue;
-                    }
-#endif
-                    for (const auto mode : active_modes) {
-                        profile = voxnav_profile(mode, connection, clearance, options);
-                        const auto run = run_voxnav(
-                            runner,
-                            scene,
-                            mode,
-                            connection,
-                            options.motion_direction_policy,
-                            scene_load_ms
-                        );
-                        write_run(out, group, choice, profile, run);
+                        const auto preload_start = Clock::now();
+                        runner.preload_voxel_cache();
+                        preload_ms = Milliseconds(Clock::now() - preload_start).count();
                     }
 #ifdef CELERIS_HAS_SMAC
+                    std::optional<double> smac_load_ms;
                     if (smac) {
-                        profile = smac_profile;
-                        load_smac_scene(*smac, scene);
-                        write_run(
-                            out,
-                            group,
-                            choice,
-                            profile,
-                            run_smac(*smac, scene, runner.vehicle())
-                        );
+                        smac_load_ms = load_smac_scene(*smac, scene);
                     }
 #endif
+                    const int first = options.timing ? 0 : 1;
+                    const int last = options.timing ? options.samples : 1;
+                    for (int sample = first; sample <= last; ++sample) {
+#ifdef CELERIS_HAS_SMAC
+                        Run smac_run;
+                        const bool smac_first = smac && sample % 2 == 0;
+                        if (smac_first) {
+                            profile = smac_profile;
+                            smac_run = run_smac(*smac, scene, runner.vehicle(), volume);
+                        }
+#endif
+                        const auto shift = options.timing
+                            ? static_cast<std::size_t>(sample) % active_modes.size()
+                            : 0;
+                        for (std::size_t offset = 0; offset < active_modes.size(); ++offset) {
+                            const auto mode = active_modes[(offset + shift) % active_modes.size()];
+                            profile = voxnav_profile(mode, connection, clearance, options);
+                            auto run = run_voxnav(
+                                runner, scene, mode, connection, options.motion_direction_policy,
+                                scene_load_ms, volume
+                            );
+                            if (options.timing) {
+                                require_measured_run(run);
+                                run.sample = sample;
+                                run.voxel_preload_ms = preload_ms;
+                            }
+                            if (sample != 0) {
+                                write_run(out, group, choice, profile, run);
+                                if (sample == 1 && geometry) {
+                                    write_run_geometry(*geometry, choice.name, profile, run);
+                                }
+                            }
+                        }
+#ifdef CELERIS_HAS_SMAC
+                        if (smac) {
+                            profile = smac_profile;
+                            if (!smac_first) {
+                                smac_run = run_smac(*smac, scene, runner.vehicle(), volume);
+                            }
+                            if (options.timing) {
+                                require_measured_run(smac_run);
+                                smac_run.sample = sample;
+                            }
+                            smac_run.scene_load_ms = smac_load_ms;
+                            if (sample != 0) {
+                                write_run(out, group, choice, profile, smac_run);
+                                if (sample == 1 && geometry) {
+                                    write_run_geometry(*geometry, choice.name, profile, smac_run);
+                                }
+                            }
+                        }
+#endif
+                    }
                 } catch (const std::exception& error) {
                     write_run(out, group, choice, profile, Run{
                         .status = "runner_error",
@@ -676,7 +824,18 @@ int main(int argc, char** argv) {
         out.exceptions(std::ios::failbit | std::ios::badbit);
         out.imbue(std::locale::classic());
         out << std::boolalpha << std::fixed << std::setprecision(6);
-        planner_benchmark::run_benchmark(out, *options);
+        std::optional<std::ofstream> geometry;
+        if (options->export_geometry) {
+            geometry.emplace(output_path + ".geometry.csv");
+            geometry->exceptions(std::ios::failbit | std::ios::badbit);
+            geometry->imbue(std::locale::classic());
+            *geometry << std::fixed << std::setprecision(6)
+                << "scene,planner,reference_mode,kind,x_m,y_m,z_m,value,flag\n";
+        }
+        planner_benchmark::run_benchmark(out, geometry ? &*geometry : nullptr, *options);
+        if (geometry) {
+            geometry->close();
+        }
         out.close();
         std::cout << "Wrote " << output_path << '\n';
     } catch (const std::exception& error) {
