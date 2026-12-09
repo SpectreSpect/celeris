@@ -22,9 +22,14 @@ namespace planner_benchmark {
 
         explicit PresetRunner(
             GoalAcceptance goal_acceptance = GoalAcceptance::tolerance,
-            Footprint::CollisionMode collision_mode = Footprint::CollisionMode::vehicle_bounds);
+            Footprint::CollisionMode collision_mode = Footprint::CollisionMode::terrain_vehicle_bounds,
+            bool use_reference_clearance = true,
+            bool batch_chunk_reads = false,
+            bool profile_nonholonomic = false);
 
         void load(const planner_test_scene::Scene& scene);
+
+        void preload_voxel_cache();
 
         [[nodiscard]]
         const VehicleGeometry& vehicle() const noexcept;
@@ -39,7 +44,8 @@ namespace planner_benchmark {
             const planner_test_scene::Pose& start,
             const planner_test_scene::Pose& goal,
             ReferencePathMode mode = ReferencePathMode::unimpended,
-            GoalConnectionMode connection = GoalConnectionMode::normal);
+            GoalConnectionMode connection = GoalConnectionMode::normal,
+            MotionDirectionPolicy motion_direction_policy = MotionDirectionPolicy::allow_reverse);
 
     private:
         struct Worker {
@@ -48,7 +54,10 @@ namespace planner_benchmark {
                 const VehicleGeometry& vehicle,
                 VulkanSubmitContext submit,
                 GoalAcceptance goal_acceptance,
-                Footprint::CollisionMode collision_mode);
+                Footprint::CollisionMode collision_mode,
+                bool use_reference_clearance,
+                bool batch_chunk_reads,
+                bool profile_nonholonomic);
 
             PathIntersectionDetector detector;
             PathPlanner planner;
@@ -56,8 +65,8 @@ namespace planner_benchmark {
 
         void require_idle();
 
-        terrain_test::VoxelGridFixture m_fixture;
         VehicleGeometry m_vehicle;
+        terrain_test::VoxelGridFixture m_fixture;
         Worker m_worker;
         bool m_scene_loaded = false;
         std::optional<std::uint64_t> m_generation_at_submission;

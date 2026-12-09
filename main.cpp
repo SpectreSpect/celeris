@@ -28,9 +28,10 @@ namespace {
     constexpr float view_radius_in_chunks = 7.0f;
     constexpr glm::dvec3 test_scene_view(0.0, 30.0, 10.0);
 
-    VoxelGrid::VoxelGridDesc terrain_grid_desc() {
+    VoxelGrid::VoxelGridDesc terrain_grid_desc(const VehicleGeometry& vehicle) {
         constexpr float voxel_size = planner_test_scene::voxel_size;
-        return {
+        const auto inflation = Footprint::inflation_for(vehicle, glm::vec3(voxel_size));
+        VoxelGrid::VoxelGridDesc desc{
             .chunk_size = glm::ivec3(chunk_side),
             .voxel_size = glm::vec3(voxel_size),
             .count_active_chunks = chunk_capacity,
@@ -46,8 +47,11 @@ namespace {
             .render_distance = view_radius_in_chunks * chunk_side * voxel_size,
             .generation_distance = 0,
             .max_write_count = 256,
-            .inflation_size = 0
+            .inflation_size = inflation.horizontal,
+            .car_height_voxels = inflation.vertical
         };
+        desc.terrain_footprint_inflation = true;
+        return desc;
     }
 
     void apply_path_actions(
@@ -64,6 +68,9 @@ namespace {
         }
         if (actions.goal_connection_mode) {
             planning.set_goal_connection_mode(*actions.goal_connection_mode);
+        }
+        if (actions.motion_direction_policy) {
+            planning.set_motion_direction_policy(*actions.motion_direction_policy);
         }
         if (actions.set_start) {
             planning.set_start(camera);
@@ -121,13 +128,16 @@ int main() {
         1
     );
 
+    const auto vehicle = load_vehicle_geometry(
+        path_utils::executable_dir() / "configs/vehicles/gazelle_next_sim.yaml"
+    );
     VoxelGrid grid(
         engine.physical_device(),
         engine.device(),
         engine.graphics_queue(),
         compute,
         terrain_material,
-        terrain_grid_desc()
+        terrain_grid_desc(vehicle)
     );
     grid.render_object().set_material_data(UnlitMaterialData{glm::vec4(1.0f)});
 
@@ -147,9 +157,6 @@ int main() {
         TerrainRouteOverlay::material_slots
     );
     TerrainRouteOverlay routes(engine, line_quad, line_material, grid.params().voxel_size);
-    const auto vehicle = load_vehicle_geometry(
-        path_utils::executable_dir() / "configs/vehicles/gazelle_next_sim.yaml"
-    );
     TerrainPathDemo planning(
         engine,
         VulkanSubmitContext(engine.device(), engine.graphics_queue()),
@@ -197,7 +204,8 @@ int main() {
                 .planner = planning.planner(),
                 .smac_is_built = TerrainPathDemo::smac_is_built(),
                 .reference_mode = planning.reference_path_mode(),
-                .goal_connection_mode = planning.goal_connection_mode()
+                .goal_connection_mode = planning.goal_connection_mode(),
+                .motion_direction_policy = planning.motion_direction_policy()
             },
             planning.test_scene()
         );

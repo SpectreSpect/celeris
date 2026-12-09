@@ -13,7 +13,7 @@ layout(std430, set = 0, binding=2) buffer OutputVoxels { VoxelData output_voxels
 
 layout(push_constant) uniform ReadVoxelGridChunkPushConstants {
     ivec4 u_chunk_dim;
-    ivec4 chunk_pos;
+    ivec4 chunk_pos; // XYZ coordinate and output slot.
     uint u_chunk_hash_table_size;
 
     uint u_voxels_per_chunk;
@@ -34,17 +34,17 @@ void main() {
     
     if (voxel_id >= u_voxels_per_chunk) return;
 
+    uint output_id = uint(chunk_pos.w) * u_voxels_per_chunk + voxel_id;
     uvec2 key = pack_key_uvec2(chunk_pos.xyz, u_pack_offset, u_pack_bits);
 
     uint slot_id = chunk_hash_table_lookup_hash_table_slot_id(key, true);
     if (slot_id == INVALID_ID) {
-        output_voxels[voxel_id].type_flags = 0u;
-        output_voxels[voxel_id].color = 0u;
+        output_voxels[output_id] = VoxelData(0u, 0u);
         return;
     }
 
     uint chunk_id = chunk_hash_table_slots[slot_id].value;
     uint global_voxel_id = chunk_id * u_voxels_per_chunk + voxel_id;
 
-    output_voxels[voxel_id] = voxels[global_voxel_id];
+    output_voxels[output_id] = voxels[global_voxel_id];
 }

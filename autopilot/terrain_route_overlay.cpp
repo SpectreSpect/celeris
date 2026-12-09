@@ -21,7 +21,8 @@ namespace {
     constexpr glm::vec4 forward(1.0f, 0.016f, 0.012f, 1.0f);
     constexpr glm::vec4 reverse(0.016f, 0.11f, 1.0f, 1.0f);
     constexpr glm::vec4 lime(0.31f, 1.0f, 0.012f, 1.0f);
-    constexpr glm::vec4 cyan(0.028f, 1.0f, 0.85f, 1.0f);
+    constexpr glm::vec4 cyan(0.02f, 0.70f, 1.0f, 1.0f);
+    constexpr glm::vec4 waypoint_color(0.42f, 0.93f, 1.0f, 1.0f);
     constexpr glm::vec4 start_color(0.119f, 0.580f, 1.0f, 1.0f);
     constexpr glm::vec4 goal_color(1.0f, 0.247f, 0.009f, 1.0f);
 
@@ -202,6 +203,13 @@ namespace {
             }
         }
 
+        void set_polyline(Ground& ground, std::span<const glm::vec2> points, glm::vec4 color) {
+            begin_update(points.size());
+            for (std::size_t i = 1; i < points.size(); ++i) {
+                ground.project({points[i - 1], points[i]}, m_lift, color, m_lines);
+            }
+        }
+
         void set_points(Ground& ground, std::span<const glm::vec2> points, glm::vec4 color) {
             begin_update(points.size());
             for (const auto& point : points) {
@@ -311,9 +319,10 @@ struct TerrainRouteOverlay::State {
         :   engine(owner),
             voxel(size),
             trace(owner, mesh, material, 1.6f, 0.09f),
-            guide(owner, mesh, material, 5.5f, 0.16f),
+            guide(owner, mesh, material, 8.5f, 0.16f),
+            reference(owner, mesh, material, 5.5f, 0.19f),
             route(owner, mesh, material, 3.5f, 0.23f),
-            waypoints(owner, mesh, material, 6.0f, 0.30f),
+            waypoints(owner, mesh, material, 9.0f, 0.30f),
             start(owner, mesh, material, start_color),
             goal(owner, mesh, material, goal_color)
     {
@@ -323,6 +332,7 @@ struct TerrainRouteOverlay::State {
         }
         paths.add_child(trace.cloud);
         paths.add_child(guide.cloud);
+        paths.add_child(reference.cloud);
         paths.add_child(route.cloud);
         paths.add_child(waypoints.cloud);
     }
@@ -341,6 +351,16 @@ struct TerrainRouteOverlay::State {
         }
     }
 
+    void reproject_reference() {
+        auto& surface = ground();
+        if (segments.connect_waypoints) {
+            reference.set_polyline(surface, segments.waypoints, cyan);
+        } else {
+            reference.begin_update(0);
+        }
+        waypoints.set_points(surface, segments.waypoints, waypoint_color);
+    }
+
     void reproject() {
         auto& surface = ground();
         trace.begin_update(segments.explored.size() + segments.blocked.size());
@@ -353,7 +373,7 @@ struct TerrainRouteOverlay::State {
         route.begin_update(segments.forward.size() + segments.reverse.size());
         route.append(surface, segments.forward, forward);
         route.append(surface, segments.reverse, reverse);
-        waypoints.set_points(surface, segments.waypoints, cyan);
+        reproject_reference();
     }
 
     void reposition() {
@@ -372,6 +392,7 @@ struct TerrainRouteOverlay::State {
     SceneObject paths;
     Layer trace;
     Layer guide;
+    Layer reference;
     Layer route;
     Layer waypoints;
     Marker start;
@@ -466,26 +487,33 @@ void TerrainRouteOverlay::set_guide_path(std::span<const glm::ivec3> path) {
     m_state->guide.append(m_state->ground(), guide, lime);
 }
 
-void TerrainRouteOverlay::set_reference_waypoints(std::span<const NonholonomicPos> waypoints) {
-    auto& points = m_state->segments.waypoints;
-    assign_waypoints(points, waypoints);
-    m_state->waypoints.set_points(m_state->ground(), points, cyan);
+void TerrainRouteOverlay::set_reference_waypoints(
+    std::span<const NonholonomicPos> waypoints,
+    ReferencePathMode mode)
+{
+    auto& segments = m_state->segments;
+    assign_waypoints(segments.waypoints, waypoints);
+    segments.connect_waypoints = mode == ReferencePathMode::unimpended;
+    m_state->reproject_reference();
 }
 
 void TerrainRouteOverlay::set_result(
     const PathPlanner::PathPlannerResult& result,
-    glm::dvec2 request_origin)
+    glm::dvec2 request_origin,
+    ReferencePathMode mode)
 {
-    set_segments(geometry(result), request_origin);
+    set_segments(geometry(result, mode), request_origin);
 }
 
 TerrainRouteOverlay::Geometry TerrainRouteOverlay::geometry(
-    const PathPlanner::PathPlannerResult& result) const
+    const PathPlanner::PathPlannerResult& result,
+    ReferencePathMode mode) const
 {
     Geometry segments;
     append_trace_segments(segments, result.motion_trace.segments);
     assign_guide(segments.guide, result.plain_astar_path.path, m_state->voxel);
     assign_waypoints(segments.waypoints, result.unimpended_path);
+    segments.connect_waypoints = mode == ReferencePathMode::unimpended;
 
     const auto& chosen = result.nonholonomic_astar_path;
     for (std::size_t i = 1; i < chosen.size(); ++i) {
@@ -516,8 +544,10 @@ void TerrainRouteOverlay::clear_result() {
     m_state->segments.forward.clear();
     m_state->segments.reverse.clear();
     m_state->segments.waypoints.clear();
+    m_state->segments.connect_waypoints = false;
     m_state->trace.begin_update(0);
     m_state->guide.begin_update(0);
+    m_state->reference.begin_update(0);
     m_state->route.begin_update(0);
     m_state->waypoints.begin_update(0);
     m_state->cached_ground.reset();
@@ -527,6 +557,7 @@ void TerrainRouteOverlay::render(Renderer&, VulkanCommandBuffer&, const glm::mat
     const auto frame = m_state->engine.current_frame();
     m_state->trace.select_frame(frame);
     m_state->guide.select_frame(frame);
+    m_state->reference.select_frame(frame);
     m_state->route.select_frame(frame);
     m_state->waypoints.select_frame(frame);
 }

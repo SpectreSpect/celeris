@@ -27,6 +27,7 @@ layout(push_constant) uniform CheckPathPassabilityPushConstants {
     uint u_allow_flying_over_precipices;
 
     uint u_allow_diagonal_moves;
+    uint u_require_solid_ground;
 };
 
 // ----- include -----

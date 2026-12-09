@@ -68,6 +68,11 @@ public:
     void set_goal_connection_mode(GoalConnectionMode mode);
 
     [[nodiscard]]
+    MotionDirectionPolicy motion_direction_policy() const noexcept;
+
+    void set_motion_direction_policy(MotionDirectionPolicy policy);
+
+    [[nodiscard]]
     bool build_path(const Camera& camera);
 
     void set_search_speed(uint32_t expansions_per_second);
@@ -123,6 +128,8 @@ private:
 
     void clear_result(const char* status);
 
+    void clear_voxnav_result(const char* status);
+
     bool start_smac(const Camera& camera, const NonholonomicPos& start, const NonholonomicPos& goal);
 
     void poll_smac();
@@ -149,6 +156,7 @@ private:
     std::optional<Marker> m_goal;
     ReferencePathMode m_reference_path_mode = ReferencePathMode::unimpended;
     GoalConnectionMode m_goal_connection_mode = GoalConnectionMode::normal;
+    MotionDirectionPolicy m_motion_direction_policy = MotionDirectionPolicy::allow_reverse;
     TerrainPlanner m_selected_planner = TerrainPlanner::voxnav;
     std::optional<ActiveSearch> m_active_search;
     std::future<planning::SmacResult> m_smac_search;

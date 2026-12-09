@@ -23,7 +23,7 @@ class VulkanEngine;
 */
 class TerrainRouteOverlay final : public SceneObject {
 public:
-    static constexpr std::uint32_t material_slots = 6;
+    static constexpr std::uint32_t material_slots = 7;
 
     struct Segment {
         glm::vec2 from;
@@ -42,6 +42,7 @@ public:
         std::vector<Segment> forward;
         std::vector<Segment> reverse;
         std::vector<glm::vec2> waypoints;
+        bool connect_waypoints = false;
     };
 
     TerrainRouteOverlay(
@@ -74,13 +75,20 @@ public:
 
     void set_guide_path(std::span<const glm::ivec3> path);
 
-    // Positions supplied to the nonholonomic search in local metres.
-    void set_reference_waypoints(std::span<const NonholonomicPos> waypoints);
+    // Positions supplied to the search in local metres, connected in Unimpended mode.
+    void set_reference_waypoints(
+        std::span<const NonholonomicPos> waypoints,
+        ReferencePathMode mode = ReferencePathMode::unimpended);
 
-    void set_result(const PathPlanner::PathPlannerResult& result, glm::dvec2 request_origin);
+    void set_result(
+        const PathPlanner::PathPlannerResult& result,
+        glm::dvec2 request_origin,
+        ReferencePathMode mode = ReferencePathMode::unimpended);
 
     [[nodiscard]]
-    Geometry geometry(const PathPlanner::PathPlannerResult& result) const;
+    Geometry geometry(
+        const PathPlanner::PathPlannerResult& result,
+        ReferencePathMode mode = ReferencePathMode::unimpended) const;
 
     [[nodiscard]]
     static Geometry geometry(std::span<const planning::PathPoint> route);

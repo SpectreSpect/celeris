@@ -242,6 +242,7 @@ struct ReadAndInflateVoxelGridChunkPushConstants {
     uint32_t u_pack_offset;
     uint32_t u_pack_bits;
     uint32_t height_in_voxels;
+    int32_t horizontal_radius;
 };
 
 struct InflateChunksPushConstants {
@@ -256,6 +257,9 @@ struct InflateChunksPushConstants {
     uint32_t u_positive_y_inflation_size;
     uint32_t u_negative_z_inflation_size;
     uint32_t u_positive_z_inflation_size;
+    uint32_t terrain_footprint_height = 0u;
+    uint32_t terrain_footprint_radius = 0u;
+    int32_t max_source_y = 0;
 };
 
 struct EvictBucketsBuildPushConstants {
@@ -429,6 +433,8 @@ struct FindUnimpendedPathsPushConstants {
     uint32_t u_pack_bits;
     uint32_t u_allow_flying_over_precipices;
     uint32_t u_allow_diagonal_moves;
+    int32_t u_guide_clearance;
+    uint32_t u_require_solid_ground;
 };
 
 struct CheckPathPassabilityPushConstants {
@@ -446,6 +452,7 @@ struct CheckPathPassabilityPushConstants {
     uint32_t u_allow_flying_over_precipices;
 
     uint32_t u_allow_diagonal_moves;
+    uint32_t u_require_solid_ground;
 };
 
 struct CopyDirtyListPushConstants {

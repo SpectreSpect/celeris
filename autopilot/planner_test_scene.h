@@ -22,7 +22,14 @@ namespace planner_test_scene {
         right_angle_standard,
         right_angle_tight,
         right_angle_short_approach,
-        guide_corner
+        guide_corner,
+        chamber_detour,
+        chamber_detour_other_end,
+        chamber_detour_perpendicular,
+        chamber_detour_offset,
+        chamber_corner,
+        chamber_same_side,
+        chamber_detour_heading_minus
     };
 
     inline constexpr float voxel_size = 0.5f;

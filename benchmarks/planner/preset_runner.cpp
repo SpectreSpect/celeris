@@ -5,6 +5,9 @@
 #include <string>
 #include <thread>
 #include <utility>
+#include <vector>
+
+#include <glm/common.hpp>
 
 #include "camera/camera.h"
 #include "path_utils.h"
@@ -13,26 +16,42 @@
 
 namespace planner_benchmark {
     namespace {
-        VoxelGrid::VoxelGridDesc preset_grid_desc() {
+        VoxelGrid::VoxelGridDesc preset_grid_desc(
+            const VehicleGeometry& vehicle,
+            Footprint::CollisionMode collision_mode)
+        {
             auto desc = terrain_test::test_grid_desc();
             desc.chunk_size = preset_grid_chunk_size;
             desc.voxel_size = glm::vec3(planner_test_scene::voxel_size);
             desc.render_distance = preset_grid_radius;
             desc.count_active_chunks = preset_grid_capacity;
             desc.allocation_retry_list_size = desc.count_active_chunks;
+            if (collision_mode == Footprint::CollisionMode::inflated_map) {
+                const auto inflation = Footprint::inflation_for(vehicle, desc.voxel_size);
+                desc.terrain_footprint_inflation = true;
+                desc.inflation_size = inflation.horizontal;
+                desc.car_height_voxels = inflation.vertical;
+            }
             return desc;
         }
 
         PathPlanner::Desc preset_planner_desc(
             const VehicleGeometry& vehicle,
+            const VoxelGrid::VoxelGridParams& grid,
             PresetRunner::GoalAcceptance goal_acceptance,
-            Footprint::CollisionMode collision_mode)
+            Footprint::CollisionMode collision_mode,
+            bool use_reference_clearance,
+            bool batch_chunk_reads,
+            bool profile_nonholonomic)
         {
             PathPlanner::Desc desc;
-            desc.footprint_horizontal_inflation = 0;
-            desc.footprint_vertical_inflation = 0;
+            desc.footprint_horizontal_inflation = grid.terrain_footprint_inflation
+                ? grid.inflation_size : 0;
+            desc.footprint_vertical_inflation = grid.terrain_footprint_inflation
+                ? grid.car_height_voxels : 0;
             desc.footprint_collision = collision_mode;
             desc.publish_search_progress = false;
+            desc.batch_chunk_reads = batch_chunk_reads;
 
             auto& search = desc.nonholonomic_astar;
             search.wheel_base = vehicle.front_axle_from_rear - vehicle.rear_axle_from_rear;
@@ -41,6 +60,10 @@ namespace planner_benchmark {
             search.use_reed_shepps_fallback = true;
             search.track_explored_paths = false;
             search.max_motion_trace_segments = 0;
+            if (use_reference_clearance && !grid.terrain_footprint_inflation) {
+                search.reference_clearance_m = vehicle.size.x * 0.5f;
+            }
+            search.profile_search = profile_nonholonomic;
             return desc;
         }
 
@@ -55,7 +78,10 @@ namespace planner_benchmark {
         const VehicleGeometry& vehicle,
         VulkanSubmitContext submit,
         GoalAcceptance goal_acceptance,
-        Footprint::CollisionMode collision_mode)
+        Footprint::CollisionMode collision_mode,
+        bool use_reference_clearance,
+        bool batch_chunk_reads,
+        bool profile_nonholonomic)
         :   detector(
                 fixture.engine().physical_device(),
                 fixture.engine().device(),
@@ -71,7 +97,15 @@ namespace planner_benchmark {
                 fixture.grid(),
                 detector,
                 vehicle,
-                preset_planner_desc(vehicle, goal_acceptance, collision_mode)
+                preset_planner_desc(
+                    vehicle,
+                    fixture.grid().params(),
+                    goal_acceptance,
+                    collision_mode,
+                    use_reference_clearance,
+                    batch_chunk_reads,
+                    profile_nonholonomic
+                )
             )
     {
         planner.start(std::move(submit));
@@ -79,11 +113,14 @@ namespace planner_benchmark {
 
     PresetRunner::PresetRunner(
         GoalAcceptance goal_acceptance,
-        Footprint::CollisionMode collision_mode)
-        :   m_fixture(preset_grid_desc()),
-            m_vehicle(load_vehicle_geometry(
+        Footprint::CollisionMode collision_mode,
+        bool use_reference_clearance,
+        bool batch_chunk_reads,
+        bool profile_nonholonomic)
+        :   m_vehicle(load_vehicle_geometry(
                 path_utils::executable_dir() / "configs/vehicles/gazelle_next_sim.yaml"
             )),
+            m_fixture(preset_grid_desc(m_vehicle, collision_mode)),
             m_worker(
                 m_fixture,
                 m_vehicle,
@@ -92,7 +129,10 @@ namespace planner_benchmark {
                     m_fixture.engine().graphics_queue()
                 ),
                 goal_acceptance,
-                collision_mode
+                collision_mode,
+                use_reference_clearance,
+                batch_chunk_reads,
+                profile_nonholonomic
             )
     {}
 
@@ -108,8 +148,38 @@ namespace planner_benchmark {
         require_idle();
         Camera camera(preset_grid_view);
         m_scene_loaded = false;
+        m_worker.planner.clear_occupancy_cache();
         m_fixture.grid().update_flat_terrain(m_fixture.window(), camera, scene.pillars);
         m_scene_loaded = true;
+    }
+
+    void PresetRunner::preload_voxel_cache() {
+        require_idle();
+        if (!m_scene_loaded) {
+            throw std::logic_error("Load a scene before preloading its voxel chunks.");
+        }
+
+        const auto chunk_extent =
+            glm::vec3(preset_grid_chunk_size) * planner_test_scene::voxel_size;
+        const glm::ivec3 first = glm::ivec3(glm::floor(
+            (preset_grid_view - preset_grid_radius) / chunk_extent
+        )) - 1;
+        const glm::ivec3 last = glm::ivec3(glm::floor(
+            (preset_grid_view + preset_grid_radius) / chunk_extent
+        )) + 1;
+
+        // Include unloaded neighbors that a boundary or footprint check can query.
+        std::vector<glm::ivec3> positions;
+        const auto size = last - first + 1;
+        positions.reserve(static_cast<std::size_t>(size.x * size.y * size.z));
+        for (int z = first.z; z <= last.z; ++z) {
+            for (int y = first.y; y <= last.y; ++y) {
+                for (int x = first.x; x <= last.x; ++x) {
+                    positions.emplace_back(x, y, z);
+                }
+            }
+        }
+        m_worker.planner.preload_occupancy_chunks(positions);
     }
 
     const VehicleGeometry& PresetRunner::vehicle() const noexcept {
@@ -120,7 +190,8 @@ namespace planner_benchmark {
         const planner_test_scene::Pose& start,
         const planner_test_scene::Pose& goal,
         ReferencePathMode mode,
-        GoalConnectionMode connection)
+        GoalConnectionMode connection,
+        MotionDirectionPolicy motion_direction_policy)
     {
         require_idle();
         if (!m_scene_loaded) {
@@ -135,7 +206,8 @@ namespace planner_benchmark {
             ground_pose(start),
             ground_pose(goal),
             mode,
-            connection
+            connection,
+            motion_direction_policy
         );
         m_generation_at_submission = generation;
         while (planner.request_result_generation() == generation) {

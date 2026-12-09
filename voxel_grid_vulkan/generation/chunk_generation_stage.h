@@ -55,6 +55,11 @@ public:
     [[nodiscard]]
     bool apply_pending_changes();
 
+    [[nodiscard]]
+    bool has_additional_stages() const noexcept {
+        return !m_stages.empty();
+    }
+
     void record(
         VulkanCommandBuffer& commands,
         const ChunkGenerationBatch& batch,

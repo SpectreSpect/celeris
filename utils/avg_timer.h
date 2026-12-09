@@ -14,3 +14,24 @@ struct AvgTimer {
     double average_ms() const;
     double total_ms() const;
 };
+
+class ScopedAvgTimer {
+public:
+    explicit ScopedAvgTimer(AvgTimer* timer) : m_timer(timer) {
+        if (m_timer) {
+            m_timer->start();
+        }
+    }
+
+    ScopedAvgTimer(const ScopedAvgTimer&) = delete;
+    ScopedAvgTimer& operator=(const ScopedAvgTimer&) = delete;
+
+    ~ScopedAvgTimer() {
+        if (m_timer) {
+            m_timer->end();
+        }
+    }
+
+private:
+    AvgTimer* m_timer;
+};

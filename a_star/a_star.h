@@ -39,7 +39,12 @@ public:
     bool try_straight_shot(glm::ivec3& start, glm::ivec3& end, std::vector<glm::ivec3>& out_path);
 
     virtual PlainAstarData reconstruct_path(std::unordered_map<uint64_t, AStarCell> closed_heap, glm::ivec3 pos);
-    virtual PlainAstarData find_path(glm::ivec3 start_pos, glm::ivec3 end_pos);
+    // At positive clearance, the reference stays outside a square XZ halo of blockers
+    // at its standing height. Terrain support is checked as usual along the route.
+    virtual PlainAstarData find_path(
+        glm::ivec3 start_pos,
+        glm::ivec3 end_pos,
+        int clearance_voxels = 0);
 
     OccupancyGrid3D& occupancy_grid() noexcept;
 

@@ -152,12 +152,12 @@ namespace {
         if (ImGui::RadioButton("Unimpended path", current == ReferencePathMode::unimpended)) {
             actions.reference_mode = ReferencePathMode::unimpended;
         }
-        ImGui::SetItemTooltip("Use the shortened grid path to guide the next search.");
+        ImGui::SetItemTooltip("Use the shortened path, drawn in cyan over the original green A*.");
         ImGui::SameLine();
         if (ImGui::RadioButton("Raw A* path", current == ReferencePathMode::raw_a_star)) {
             actions.reference_mode = ReferencePathMode::raw_a_star;
         }
-        ImGui::SetItemTooltip("Use the original A* cells to guide the next search.");
+        ImGui::SetItemTooltip("Use the original green A* path cells to guide the next search.");
     }
 
     void draw_planning_actions(
@@ -186,6 +186,18 @@ namespace {
                     : GoalConnectionMode::near_goal_only;
             }
             ImGui::SetItemTooltip("Try a direct connection before entering the goal tolerance.");
+
+            bool prefer_forward =
+                state.motion_direction_policy == MotionDirectionPolicy::prefer_forward;
+            if (ImGui::Checkbox("Prefer forward", &prefer_forward)) {
+                actions.motion_direction_policy = prefer_forward
+                    ? MotionDirectionPolicy::prefer_forward
+                    : MotionDirectionPolicy::allow_reverse;
+            }
+            ImGui::SetItemTooltip(
+                "Accept a direct shot from the start in one gear when available.\n"
+                "Otherwise, try a short forward-only search before allowing reverse."
+            );
         }
 
         ImGui::BeginDisabled(!state.has_start || !state.has_goal);

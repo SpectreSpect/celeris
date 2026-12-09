@@ -20,15 +20,17 @@ layout(std430, set = 0, binding = 2) writeonly buffer OutputVoxels {
 
 layout(push_constant) uniform ReadAndInflateVoxelGridChunkPushConstants {
     ivec4 u_chunk_dim;
-    ivec4 chunk_pos;
+    ivec4 chunk_pos; // XYZ coordinate and output slot.
     uint u_chunk_hash_table_size;
     uint u_voxels_per_chunk;
     uint u_pack_offset;
     uint u_pack_bits;
     uint height_in_voxels;
+    int horizontal_radius;
 };
 
 #include "chunk_pool/read_voxels.inc"
+#include "chunk_pool/guide_inflation.inc"
 
 uint find_chunk(ivec3 position) {
     uvec2 key = pack_key_uvec2(position, u_pack_offset, u_pack_bits);
@@ -48,11 +50,7 @@ bool column_is_blocked(uint chunk_id, ivec3 position, int count) {
     return false;
 }
 
-void main() {
-    uint index = gl_GlobalInvocationID.x;
-    if (index >= u_voxels_per_chunk) return;
-
-    ivec3 position = local_voxel_pos_from_index(index);
+bool body_column_is_blocked(ivec3 position) {
     int in_chunk = min(int(height_in_voxels), u_chunk_dim.y - position.y);
     int above_chunk = int(height_in_voxels) - in_chunk;
     bool blocked = column_is_blocked(find_chunk(chunk_pos.xyz), position, in_chunk);
@@ -61,6 +59,25 @@ void main() {
         blocked = column_is_blocked(upper_chunk, ivec3(position.x, 0, position.z), above_chunk);
     }
 
+    return blocked;
+}
+
+bool guide_voxel_is_blocked(ivec3 position) {
+    VoxelLookupCache cache;
+    init_voxel_lookup_cache(cache);
+    ivec3 world = chunk_pos.xyz * u_chunk_dim.xyz + position;
+    return !has_guide_clearance(world, horizontal_radius, cache);
+}
+
+void main() {
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= u_voxels_per_chunk) return;
+
+    ivec3 position = local_voxel_pos_from_index(index);
+    bool blocked = horizontal_radius > 0
+        ? guide_voxel_is_blocked(position)
+        : body_column_is_blocked(position);
     uint flags = blocked ? VOXEL_VISABILITY_FLAG_BIT : 0u;
-    output_voxels[index] = VoxelData(pack_voxel_type_flags(0u, flags), 0u);
+    uint output_id = uint(chunk_pos.w) * u_voxels_per_chunk + index;
+    output_voxels[output_id] = VoxelData(pack_voxel_type_flags(0u, flags), 0u);
 }

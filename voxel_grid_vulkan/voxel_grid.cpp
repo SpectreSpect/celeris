@@ -1,6 +1,8 @@
 #include "voxel_grid.h"
 
 #include <algorithm>
+#include <chrono>
+#include <limits>
 #include <string>
 #include <utility>
 
@@ -930,6 +932,11 @@ VoxelGrid::VoxelGridParams VoxelGrid::create_params(const VoxelGridDesc& desc) c
         "inflation_size must fit within one chunk in XZ"
     );
     logger().check(
+        !desc.terrain_footprint_inflation ||
+        desc.car_height_voxels - 1u <= static_cast<uint32_t>(desc.chunk_size.y),
+        "Terrain footprint inflation must fit within one neighbouring chunk in Y"
+    );
+    logger().check(
         desc.negative_x_inflation_size <= static_cast<uint32_t>(desc.chunk_size.x) &&
         desc.positive_x_inflation_size <= static_cast<uint32_t>(desc.chunk_size.x),
         "X inflation sizes must fit within one chunk"
@@ -966,6 +973,7 @@ VoxelGrid::VoxelGridParams VoxelGrid::create_params(const VoxelGridDesc& desc) c
     params.allocation_retry_list_size = desc.allocation_retry_list_size;
     params.inflation_size = desc.inflation_size;
     params.car_height_voxels = desc.car_height_voxels;
+    params.terrain_footprint_inflation = desc.terrain_footprint_inflation;
     params.negative_x_inflation_size = desc.negative_x_inflation_size;
     params.positive_x_inflation_size = desc.positive_x_inflation_size;
     params.negative_y_inflation_size = desc.negative_y_inflation_size;
@@ -1659,32 +1667,70 @@ void VoxelGrid::mark_all_used_chunks_dirty_mesh_cpu() {
 }
 
 VoxelGridChunk VoxelGrid::read_chunk(glm::ivec3 chunk_pos) {
+    return std::move(read_chunks(std::span(&chunk_pos, 1)).front());
+}
+
+std::vector<VoxelGridChunk> VoxelGrid::read_chunks(
+    std::span<const glm::ivec3> positions,
+    double* fence_wait_ms)
+{
     LOG_METHOD();
-
-    std::lock_guard lock(m_compute_mutex);
-
-    {
-        auto scope = m_command_buffer.begin_scope();
-
-        m_pass_instances.read_voxel_grid_chunk_pi.set_storage_buffer(0, m_buffers.chunk_hash_table);
-        m_pass_instances.read_voxel_grid_chunk_pi.set_storage_buffer(1, m_buffers.voxels);
-        m_pass_instances.read_voxel_grid_chunk_pi.set_storage_buffer(2, m_buffers.read_chunk_output);
-
-        m_pass_instances.read_voxel_grid_chunk_pi.bind(m_command_buffer);
-
-        m_pass_instances.read_voxel_grid_chunk_pi.push_constants(m_command_buffer, ReadVoxelGridChunkPushConstants{
+    return read_chunk_batch(
+        positions,
+        m_pass_instances.read_voxel_grid_chunk_pi,
+        m_buffers.read_chunk_output,
+        ReadVoxelGridChunkPushConstants{
             .u_chunk_dim = glm::ivec4(m_params.chunk_size, 0),
-            .chunk_pos = glm::ivec4(chunk_pos, 0),
             .u_chunk_hash_table_size = m_params.chunk_hash_table_size,
             .u_voxels_per_chunk = static_cast<uint32_t>(vox_per_chunk()),
             .u_pack_offset = static_cast<uint32_t>(math_utils::OFFSET),
             .u_pack_bits = math_utils::BITS
-        });
+        },
+        fence_wait_ms
+    );
+}
 
-        uint32_t groups_x = math_utils::div_up_u32(static_cast<uint32_t>(vox_per_chunk()), 256u);
-        m_command_buffer.dispatch(groups_x, 1, 1);
+template<class PushConstants>
+std::vector<VoxelGridChunk> VoxelGrid::read_chunk_batch(
+    std::span<const glm::ivec3> positions,
+    PassInstance& pass,
+    VulkanBuffer& output,
+    PushConstants constants,
+    double* fence_wait_ms)
+{
+    if (positions.empty()) {
+        if (fence_wait_ms) {
+            *fence_wait_ms = 0.0;
+        }
+        return {};
+    }
 
-        m_buffers.read_chunk_output.memory_barrier(
+    const uint32_t voxels_per_chunk = constants.u_voxels_per_chunk;
+    logger().check(
+        positions.size() <= static_cast<size_t>(std::numeric_limits<int32_t>::max()) &&
+            positions.size() <= std::numeric_limits<uint32_t>::max() / voxels_per_chunk,
+        "Chunk read batch exceeds the shader's index range"
+    );
+    const size_t voxel_count = positions.size() * voxels_per_chunk;
+    const uint32_t groups_x = math_utils::div_up_u32(voxels_per_chunk, 256u);
+
+    std::lock_guard lock(m_compute_mutex);
+    output.ensure_capacity(voxel_count * sizeof(VoxelDataGPU));
+
+    {
+        auto scope = m_command_buffer.begin_scope();
+        pass.set_storage_buffer(0, m_buffers.chunk_hash_table);
+        pass.set_storage_buffer(1, m_buffers.voxels);
+        pass.set_storage_buffer(2, output);
+        pass.bind(m_command_buffer);
+
+        for (size_t i = 0; i < positions.size(); ++i) {
+            constants.chunk_pos = glm::ivec4(positions[i], static_cast<int32_t>(i));
+            pass.push_constants(m_command_buffer, constants);
+            m_command_buffer.dispatch(groups_x, 1, 1);
+        }
+
+        output.memory_barrier(
             m_command_buffer,
             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
             VK_ACCESS_SHADER_WRITE_BIT,
@@ -1693,12 +1739,22 @@ VoxelGridChunk VoxelGrid::read_chunk(glm::ivec3 chunk_pos) {
         );
     }
 
-    submit_compute_commands();
+    submit_compute_commands(fence_wait_ms);
+    auto voxels = output.read_vector<VoxelDataGPU>(voxel_count);
+    std::vector<VoxelGridChunk> chunks;
+    chunks.reserve(positions.size());
+    if (positions.size() == 1) {
+        chunks.emplace_back(m_params.chunk_size, std::move(voxels));
+        return chunks;
+    }
 
-    std::vector<VoxelDataGPU> voxels(static_cast<size_t>(vox_per_chunk()));
-    m_buffers.read_chunk_output.read(voxels);
-
-    return VoxelGridChunk(m_params.chunk_size, std::move(voxels));
+    for (auto begin = voxels.begin(); begin != voxels.end(); begin += voxels_per_chunk) {
+        chunks.emplace_back(
+            m_params.chunk_size,
+            std::vector<VoxelDataGPU>(begin, begin + voxels_per_chunk)
+        );
+    }
+    return chunks;
 }
 
 bool VoxelGrid::check_footprint(glm::vec3 origin, glm::vec3 offsets, uint32_t max_step_up) {
@@ -1763,7 +1819,19 @@ bool VoxelGrid::check_footprint(glm::vec3 origin, glm::vec3 offsets, uint32_t ma
 
 VoxelGridChunk VoxelGrid::read_and_inflate_chunk(
     glm::ivec3 chunk_pos,
-    uint32_t height_in_voxels)
+    uint32_t height_in_voxels,
+    int horizontal_radius)
+{
+    return std::move(read_and_inflate_chunks(
+        std::span(&chunk_pos, 1), height_in_voxels, horizontal_radius
+    ).front());
+}
+
+std::vector<VoxelGridChunk> VoxelGrid::read_and_inflate_chunks(
+    std::span<const glm::ivec3> positions,
+    uint32_t height_in_voxels,
+    int horizontal_radius,
+    double* fence_wait_ms)
 {
     LOG_METHOD();
 
@@ -1771,47 +1839,26 @@ VoxelGridChunk VoxelGrid::read_and_inflate_chunk(
         height_in_voxels > 0 && height_in_voxels <= m_params.chunk_size.y,
         "Body height must be at least one voxel and fit within one chunk"
     );
+    logger().check(
+        horizontal_radius >= 0 && (horizontal_radius == 0 || height_in_voxels == 1),
+        "Horizontal guide inflation uses one vertical layer"
+    );
 
-    const uint32_t voxels_per_chunk = static_cast<uint32_t>(vox_per_chunk());
-
-    std::lock_guard lock(m_compute_mutex);
-
-    {
-        auto scope = m_command_buffer.begin_scope();
-
-        PassInstance& pass = m_pass_instances.read_and_inflate_voxel_grid_chunk_pi;
-        pass.set_storage_buffer(0, m_buffers.chunk_hash_table);
-        pass.set_storage_buffer(1, m_buffers.voxels);
-        pass.set_storage_buffer(2, m_buffers.read_and_inflate_chunk_output);
-        pass.bind(m_command_buffer);
-
-        pass.push_constants(m_command_buffer, ReadAndInflateVoxelGridChunkPushConstants{
+    return read_chunk_batch(
+        positions,
+        m_pass_instances.read_and_inflate_voxel_grid_chunk_pi,
+        m_buffers.read_and_inflate_chunk_output,
+        ReadAndInflateVoxelGridChunkPushConstants{
             .u_chunk_dim = glm::ivec4(m_params.chunk_size, 0),
-            .chunk_pos = glm::ivec4(chunk_pos, 0),
             .u_chunk_hash_table_size = m_params.chunk_hash_table_size,
-            .u_voxels_per_chunk = voxels_per_chunk,
+            .u_voxels_per_chunk = static_cast<uint32_t>(vox_per_chunk()),
             .u_pack_offset = static_cast<uint32_t>(math_utils::OFFSET),
             .u_pack_bits = math_utils::BITS,
-            .height_in_voxels = height_in_voxels
-        });
-
-        m_command_buffer.dispatch(math_utils::div_up_u32(voxels_per_chunk, 256u), 1, 1);
-
-        m_buffers.read_and_inflate_chunk_output.memory_barrier(
-            m_command_buffer,
-            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-            VK_ACCESS_SHADER_WRITE_BIT,
-            VK_PIPELINE_STAGE_HOST_BIT,
-            VK_ACCESS_HOST_READ_BIT
-        );
-    }
-
-    submit_compute_commands();
-
-    std::vector<VoxelDataGPU> output_voxels(voxels_per_chunk);
-    m_buffers.read_and_inflate_chunk_output.read(output_voxels);
-
-    return VoxelGridChunk(m_params.chunk_size, std::move(output_voxels));
+            .height_in_voxels = height_in_voxels,
+            .horizontal_radius = horizontal_radius
+        },
+        fence_wait_ms
+    );
 }
 
 glm::ivec3 VoxelGrid::chunk_pos_from_voxel_pos(glm::ivec3 voxel_pos) {
@@ -2117,14 +2164,21 @@ void VoxelGrid::update(Window& window, Camera& camera) {
     }
 }
 
-void VoxelGrid::submit_compute_commands() {
+void VoxelGrid::submit_compute_commands(double* fence_wait_ms) {
     LOG_METHOD();
 
     logger().check(m_queue != nullptr, "VoxelGrid queue was not initialized");
 
     m_fence.reset();
     m_queue->submit(m_command_buffer, &m_fence);
+    const auto wait_start = fence_wait_ms
+        ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     m_fence.wait();
+    if (fence_wait_ms) {
+        *fence_wait_ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - wait_start
+        ).count();
+    }
     m_command_buffer.reset();
 }
 
@@ -2411,18 +2465,30 @@ void VoxelGrid::stream_chunks_sphere(
     reset_voxel_write_list_counter(commands, m_buffers.voxel_write_list);
 }
 
-void VoxelGrid::inflate_chunks(VulkanCommandBuffer& command_buffer, const VulkanBuffer& dispatch_arg) {
+void VoxelGrid::inflate_chunks(
+    VulkanCommandBuffer& commands,
+    VulkanBuffer& chunks,
+    bool terrain_footprint,
+    int max_source_y)
+{
     LOG_METHOD();
 
-    m_pass_instances.inflate_chunks_pi.set_storage_buffer(0, m_buffers.chunk_hash_table);
-    m_pass_instances.inflate_chunks_pi.set_storage_buffer(1, m_buffers.voxels);
-    m_pass_instances.inflate_chunks_pi.set_storage_buffer(2, m_buffers.to_inflate_list);
-    m_pass_instances.inflate_chunks_pi.set_storage_buffer(3, m_buffers.chunk_meta);
-    m_pass_instances.inflate_chunks_pi.set_storage_buffer(4, m_buffers.enqueued);
+    m_shader_helper.prepare_dispatch_args(
+        commands,
+        m_buffers.dispatch_args,
+        ValueDispatchArg(static_cast<uint32_t>(vox_per_chunk())),
+        BufferDispatchArg(&chunks, 0u)
+    );
 
-    m_pass_instances.inflate_chunks_pi.bind(command_buffer);
+    auto& pass = m_pass_instances.inflate_chunks_pi;
+    pass.set_storage_buffer(0, m_buffers.chunk_hash_table);
+    pass.set_storage_buffer(1, m_buffers.voxels);
+    pass.set_storage_buffer(2, chunks);
+    pass.set_storage_buffer(3, m_buffers.chunk_meta);
+    pass.set_storage_buffer(4, m_buffers.enqueued);
+    pass.bind(commands);
 
-    m_pass_instances.inflate_chunks_pi.push_constants(command_buffer, InflateChunksPushConstants{
+    pass.push_constants(commands, InflateChunksPushConstants{
         .u_chunk_dim = glm::ivec4(m_params.chunk_size, 0),
         .u_chunk_hash_table_size = m_params.chunk_hash_table_size,
         .u_voxels_per_chunk = static_cast<uint32_t>(vox_per_chunk()),
@@ -2433,16 +2499,18 @@ void VoxelGrid::inflate_chunks(VulkanCommandBuffer& command_buffer, const Vulkan
         .u_negative_y_inflation_size = m_params.negative_y_inflation_size,
         .u_positive_y_inflation_size = m_params.positive_y_inflation_size,
         .u_negative_z_inflation_size = m_params.negative_z_inflation_size,
-        .u_positive_z_inflation_size = m_params.positive_z_inflation_size
+        .u_positive_z_inflation_size = m_params.positive_z_inflation_size,
+        .terrain_footprint_height = terrain_footprint ? m_params.car_height_voxels : 0u,
+        .terrain_footprint_radius = m_params.inflation_size,
+        .max_source_y = max_source_y
     });
 
-    command_buffer.dispatch_indirect(dispatch_arg);
-
-    m_buffers.voxels.memory_barrier_compute_write_to_compute_write_read(command_buffer);
-    m_buffers.chunk_meta.memory_barrier_compute_write_to_compute_write_read(command_buffer);
-    m_buffers.enqueued.memory_barrier_compute_write_to_compute_write_read(command_buffer);
-    m_buffers.to_inflate_list.memory_barrier(
-        command_buffer,
+    commands.dispatch_indirect(m_buffers.dispatch_args);
+    m_buffers.voxels.memory_barrier_compute_write_to_compute_write_read(commands);
+    m_buffers.chunk_meta.memory_barrier_compute_write_to_compute_write_read(commands);
+    m_buffers.enqueued.memory_barrier_compute_write_to_compute_write_read(commands);
+    chunks.memory_barrier(
+        commands,
         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
         VK_ACCESS_SHADER_READ_BIT,
         VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -2453,14 +2521,6 @@ void VoxelGrid::inflate_chunks(VulkanCommandBuffer& command_buffer, const Vulkan
 void VoxelGrid::inflate_marked_chunks(VulkanCommandBuffer& command_buffer) {
     LOG_METHOD();
 
-    m_shader_helper.prepare_dispatch_args(
-        command_buffer, 
-        m_buffers.dispatch_args, 
-        ValueDispatchArg(static_cast<uint32_t>(vox_per_chunk())),
-        BufferDispatchArg(&m_buffers.to_inflate_list, 0u)
-    );
-    inflate_chunks(command_buffer, m_buffers.dispatch_args);
-
-    // Очистка идёт в конце
+    inflate_chunks(command_buffer, m_buffers.to_inflate_list, false, 0);
     reset_to_inflate_list_counter(command_buffer);
 }

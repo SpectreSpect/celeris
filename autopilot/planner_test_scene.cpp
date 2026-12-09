@@ -54,12 +54,51 @@ namespace planner_test_scene {
             Choice{Preset::sealed_goal, "Sealed goal", "The goal is cut off. Expect no route."}
         };
 
+        constexpr std::array chamber_detours{
+            Choice{
+                Preset::chamber_detour,
+                "Opposite sides",
+                "Start and finish outside the enclosure, facing the same way."
+            },
+            Choice{
+                Preset::chamber_detour_other_end,
+                "Around the other end",
+                "Start toward the opposite end of the enclosure and finish facing back along it."
+            },
+            Choice{
+                Preset::chamber_detour_perpendicular,
+                "Perpendicular approach",
+                "Start facing the long wall and finish facing away on the other side."
+            },
+            Choice{
+                Preset::chamber_detour_offset,
+                "Offset approach",
+                "Start along the long wall and finish diagonally across from it."
+            },
+            Choice{
+                Preset::chamber_corner,
+                "Around one corner",
+                "Turn around a corner and finish beside the short wall."
+            },
+            Choice{
+                Preset::chamber_same_side,
+                "Along the wall",
+                "Drive straight along one side of the enclosure."
+            },
+            Choice{
+                Preset::chamber_detour_heading_minus,
+                "Headings -5 degrees",
+                "Rotate both headings by -5 degrees at the original positions."
+            }
+        };
+
         constexpr std::array catalog{
             Group{"Basics", basics},
             Group{"Parking", parking},
             Group{"Tight maneuvers", maneuvers},
             Group{"Right-angle turn", right_angle_turns},
-            Group{"Planner checks", checks}
+            Group{"Planner checks", checks},
+            Group{"Enclosure detour", chamber_detours}
         };
 
         // Half-open footprints in metres. Convert each edge once to an exact voxel boundary.
@@ -186,6 +225,10 @@ namespace planner_test_scene {
             constexpr Pose goal{{15.25, 0.25}, 0.0f};
             constexpr float gate_heading = -std::numbers::pi_v<float> / 12;
             constexpr float bay_heading = std::numbers::pi_v<float> / 2;
+            constexpr float negative_x_heading = std::numbers::pi_v<float>;
+            constexpr float five_degrees = negative_x_heading / 36;
+            constexpr Pose chamber_start{{3.25, 12.75}, negative_x_heading};
+            constexpr Pose chamber_goal{{7.75, -14.25}, negative_x_heading};
 
             switch (preset) {
                 case Preset::open_area:
@@ -238,6 +281,44 @@ namespace planner_test_scene {
                     return {
                         {{-6.75, 0.25}, 0.0f},
                         {{6.25, 0.25}, 0.0f},
+                        chamber_walls
+                    };
+                case Preset::chamber_detour:
+                    return {chamber_start, chamber_goal, chamber_walls};
+                case Preset::chamber_detour_other_end:
+                    return {
+                        {{-7.75, 11.75}, negative_x_heading},
+                        {{-4.75, -10.25}, 0.0f},
+                        chamber_walls
+                    };
+                case Preset::chamber_detour_perpendicular:
+                    return {
+                        {{-4.75, 15.25}, -bay_heading},
+                        {{4.75, -12.75}, -bay_heading},
+                        chamber_walls
+                    };
+                case Preset::chamber_detour_offset:
+                    return {
+                        {{-10.75, 12.25}, 0.0f},
+                        {{9.25, -10.75}, -bay_heading / 2},
+                        chamber_walls
+                    };
+                case Preset::chamber_corner:
+                    return {
+                        {{6.25, 13.25}, 0.0f},
+                        {{20.25, -0.75}, -bay_heading},
+                        chamber_walls
+                    };
+                case Preset::chamber_same_side:
+                    return {
+                        {{-10.75, 8.75}, 0.0f},
+                        {{10.25, 8.75}, 0.0f},
+                        chamber_walls
+                    };
+                case Preset::chamber_detour_heading_minus:
+                    return {
+                        {chamber_start.position, chamber_start.heading - five_degrees},
+                        {chamber_goal.position, chamber_goal.heading - five_degrees},
                         chamber_walls
                     };
                 case Preset::right_angle_standard:

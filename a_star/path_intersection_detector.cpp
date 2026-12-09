@@ -165,7 +165,8 @@ void PathIntersectionDetector::check_path_passability(
         .u_pack_offset = static_cast<uint32_t>(math_utils::OFFSET),
         .u_pack_bits = math_utils::BITS,
         .u_allow_flying_over_precipices = 0u,
-        .u_allow_diagonal_moves = 1u
+        .u_allow_diagonal_moves = 1u,
+        .u_require_solid_ground = voxel_grid_params.terrain_footprint_inflation ? 1u : 0u
     });
 
     uint32_t segment_count = count_path_points - 1u;

@@ -27,6 +27,8 @@ layout(push_constant) uniform FindUnimpendedPathsPushConstants {
     uint u_pack_bits;
     uint u_allow_flying_over_precipices;
     uint u_allow_diagonal_moves;
+    int u_guide_clearance;
+    uint u_require_solid_ground;
 };
 
 // ----- include -----
@@ -56,7 +58,7 @@ void main() {
     ivec3 from_pos = astar_path[from_id].xyz;
     ivec3 to_pos = astar_path[to_id].xyz;
 
-    if (is_path_unimpended(from_pos, to_pos)) {
+    if (is_path_unimpended(from_pos, to_pos, u_guide_clearance)) {
         atomicMax(max_unimpended_path_indices[from_id], to_id);
     }
 }

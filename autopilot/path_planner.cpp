@@ -147,7 +147,8 @@ PathPlanner::PathPlanner(
             engine.physical_device(),
             engine.device(),
             voxel_grid,
-            compute_pass_manager
+            compute_pass_manager,
+            desc.batch_chunk_reads
         ),
         m_footprint(
             m_occupancy_grid,
@@ -208,11 +209,22 @@ void PathPlanner::stop() noexcept {
         m_thread.join();
 }
 
+void PathPlanner::preload_occupancy_chunks(std::span<const glm::ivec3> positions) {
+    std::lock_guard lock(m_planning_mutex);
+    m_occupancy_grid.preload_chunks(positions);
+}
+
+void PathPlanner::clear_occupancy_cache() {
+    std::lock_guard lock(m_planning_mutex);
+    m_occupancy_grid.clear_cache();
+}
+
 uint64_t PathPlanner::request_path_replan(
     NonholonomicPos start_pos,
     NonholonomicPos goal_pos,
     ReferencePathMode reference_path_mode,
-    GoalConnectionMode goal_connection_mode)
+    GoalConnectionMode goal_connection_mode,
+    MotionDirectionPolicy direction_policy)
 {
     LOG_METHOD();
 
@@ -223,6 +235,7 @@ uint64_t PathPlanner::request_path_replan(
         m_requested_goal = goal_pos;
         m_requested_reference_path_mode = reference_path_mode;
         m_requested_goal_connection_mode = goal_connection_mode;
+        m_requested_direction_policy = direction_policy;
         m_replan_requested = true;
         request_id = ++m_replan_request_count;
         if (m_publish_search_progress) {
@@ -276,6 +289,7 @@ void PathPlanner::plan_path(
     NonholonomicPos goal_pos,
     ReferencePathMode reference_path_mode,
     GoalConnectionMode goal_connection_mode,
+    MotionDirectionPolicy direction_policy,
     uint64_t request_id)
 {
     LOG_METHOD();
@@ -295,7 +309,7 @@ void PathPlanner::plan_path(
         reference_path_mode,
         goal_connection_mode
     );
-    if (!m_planner.find_nonholomic_path(observer)) {
+    if (!m_planner.find_nonholomic_path(observer, direction_policy)) {
         return;
     }
 
@@ -319,7 +333,9 @@ void PathPlanner::plan_path(
         .request_id = request_id,
         .error = state.termination == SearchTermination::error ? "Failed to reconstruct path" : "",
         .termination = state.termination,
-        .expanded_states = state.counter
+        .expanded_states = state.counter,
+        .chunk_readbacks = m_occupancy_grid.chunk_readbacks(),
+        .nonholonomic_profile = m_planner.search_profile()
     });
 }
 
@@ -478,6 +494,7 @@ void PathPlanner::planner_loop(VulkanSubmitContext submit_context) {
         NonholonomicPos goal_pos;
         ReferencePathMode reference_path_mode;
         GoalConnectionMode goal_connection_mode;
+        MotionDirectionPolicy direction_policy;
         uint64_t request_id;
 
         {
@@ -493,6 +510,7 @@ void PathPlanner::planner_loop(VulkanSubmitContext submit_context) {
             goal_pos = m_requested_goal;
             reference_path_mode = m_requested_reference_path_mode;
             goal_connection_mode = m_requested_goal_connection_mode;
+            direction_policy = m_requested_direction_policy;
             request_id = m_replan_request_count.load();
             m_replan_requested = false;
         }
@@ -506,6 +524,7 @@ void PathPlanner::planner_loop(VulkanSubmitContext submit_context) {
                 goal_pos,
                 reference_path_mode,
                 goal_connection_mode,
+                direction_policy,
                 request_id
             );
         } catch (const std::exception& error) {

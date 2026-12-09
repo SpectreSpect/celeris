@@ -2,6 +2,25 @@
 
 #include <cmath>
 
+namespace {
+    bool edge_has_guide_clearance(
+        OccupancyGrid3D& grid,
+        glm::ivec3 from,
+        glm::ivec3 to,
+        int radius)
+    {
+        if (grid.is_guide_voxel_blocked(to, radius)) {
+            return false;
+        }
+        if (from.x == to.x || from.z == to.z) {
+            return true;
+        }
+        // A diagonal also touches both side cells at the shared corner.
+        return !grid.is_guide_voxel_blocked({from.x, to.y, to.z}, radius) &&
+            !grid.is_guide_voxel_blocked({to.x, to.y, from.z}, radius);
+    }
+}
+
 AStar::AStar(OccupancyGrid3D& occupancy_grid, const AStarDesc& desc) 
     :   m_grid(&occupancy_grid),
         m_params(desc) {}
@@ -104,8 +123,14 @@ PlainAstarData AStar::reconstruct_path(std::unordered_map<uint64_t, AStarCell> c
     return plain_astar_data;
 }
 
-PlainAstarData AStar::find_path(glm::ivec3 start_pos, glm::ivec3 end_pos) {
+PlainAstarData AStar::find_path(glm::ivec3 start_pos, glm::ivec3 end_pos, int clearance_voxels) {
     LOG_METHOD();
+
+    if (clearance_voxels > 0 &&
+        (m_grid->is_guide_voxel_blocked(start_pos, clearance_voxels) ||
+            m_grid->is_guide_voxel_blocked(end_pos, clearance_voxels))) {
+        return {};
+    }
 
     std::priority_queue<AStarCell, std::vector<AStarCell>, ByPriority> pq;
     std::unordered_map<uint64_t, AStarCell> closed_heap;
@@ -199,33 +224,6 @@ PlainAstarData AStar::find_path(glm::ivec3 start_pos, glm::ivec3 end_pos) {
 
                 uint32_t status = 0;
 
-                // int cube_radius = 2;
-
-                // bool should_continue = false;
-                // for (int xc = -cube_radius; xc < cube_radius; xc++) {
-                //     for (int zc = -cube_radius; zc < cube_radius; zc++) {
-                //         glm::vec3 test_pos = new_pos + glm::vec3(xc, 0, zc);
-
-                //         if (!m_grid->adjust_to_ground(
-                //             test_pos, 
-                //             m_params.max_step_up, 
-                //             m_params.max_drop, 
-                //             m_params.max_y_diff, 
-                //             m_params.allow_flying_over_precepices, 
-                //             &status)
-                //         ) {
-                //             should_continue = true;
-                //             break;
-                //         }
-                //     }
-                //     if (should_continue)
-                //         break;
-                // }
-
-                // if (should_continue)
-                //     continue;
-                
-
                 if (!m_grid->adjust_to_ground(
                         new_pos, 
                         m_params.max_step_up, 
@@ -237,15 +235,13 @@ PlainAstarData AStar::find_path(glm::ivec3 start_pos, glm::ivec3 end_pos) {
                     continue;
                 }
 
-                // int cube_radius = 5;
-
-                // bool footprint_result = m_grid->check_footprint(
-                //     new_pos - glm::vec3(cube_radius, 0, cube_radius),
-                //     glm::vec3(cube_radius * 2, cube_radius * 2, cube_radius * 2),
-                //     1);
-                
-                // if (!footprint_result)
-                //     continue;
+                if (clearance_voxels > 0 && !edge_has_guide_clearance(
+                        *m_grid,
+                        cur_cell.pos,
+                        new_pos,
+                        clearance_voxels)) {
+                    continue;
+                }
 
                 uint64_t new_key = math_utils::pack_key(new_pos.x, new_pos.y, new_pos.z);
                 auto heap_it = closed_heap.find(new_key);

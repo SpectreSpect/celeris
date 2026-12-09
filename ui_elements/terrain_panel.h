@@ -6,6 +6,7 @@
 #include <glm/vec3.hpp>
 
 #include "../a_star/goal_connection_mode.h"
+#include "../a_star/motion_direction_policy.h"
 #include "../a_star/reference_path_mode.h"
 #include "../autopilot/planner_test_scene.h"
 #include "../autopilot/terrain_planner.h"
@@ -22,6 +23,7 @@ public:
         bool smac_is_built = false;
         ReferencePathMode reference_mode = ReferencePathMode::unimpended;
         GoalConnectionMode goal_connection_mode = GoalConnectionMode::normal;
+        MotionDirectionPolicy motion_direction_policy = MotionDirectionPolicy::allow_reverse;
     };
 
     struct SceneChange {
@@ -38,6 +40,7 @@ public:
         std::optional<TerrainPlanner> planner;
         std::optional<ReferencePathMode> reference_mode;
         std::optional<GoalConnectionMode> goal_connection_mode;
+        std::optional<MotionDirectionPolicy> motion_direction_policy;
     };
 
     [[nodiscard]]

@@ -28,23 +28,41 @@ namespace planner_benchmark {
         using Clock = std::chrono::steady_clock;
         using Milliseconds = std::chrono::duration<double, std::milli>;
         constexpr NonholonomicAStar::NonholonomicAStarParams search_defaults{};
+        constexpr auto default_footprint = Footprint::CollisionMode::inflated_map;
+        constexpr int timing_samples = 30;
 
         struct Options {
             std::string_view output;
             bool compare_turns = false;
             bool compare_smac = false;
-            bool legacy_footprint = false;
+            bool timing = false;
+            Footprint::CollisionMode footprint = default_footprint;
+            bool no_reference_clearance = false;
+            bool batch_chunk_reads = false;
+            bool profile_nonholonomic = false;
+            MotionDirectionPolicy motion_direction_policy = MotionDirectionPolicy::allow_reverse;
         };
 
         void print_usage(std::ostream& out) {
-            out << "Usage: planner_benchmark [--compare-turns] [--compare-smac] "
-                "[--legacy-footprint] <output.csv>\n"
-                "By default runs all flat presets with the unimpended path.\n"
+            out << "Usage: planner_benchmark [--compare-turns] [--compare-smac] [--timing] "
+                "[--rectangular-footprint | --legacy-footprint] [--no-reference-clearance] "
+                "[--batch-chunk-reads] [--profile-nonholonomic] [--prefer-forward] <output.csv>\n"
+                "By default runs all flat presets with the unimpended path and inflated GPU map.\n"
                 "--compare-turns runs both reference modes on each right-angle preset "
                 "with Reeds–Shepp connections allowed only near the goal.\n"
                 "--compare-smac adds Nav2 Smac Hybrid A* to each selected scene "
                 "(requires CELERIS_BUILD_SMAC_BENCHMARK=ON).\n"
-                "--legacy-footprint uses the previous centerline check for VoxNav-GPU.\n"
+                "--compare-smac --timing runs " << timing_samples << " pairs per scene "
+                "with both maps prepared before timing. Use the default planner settings.\n"
+                "--rectangular-footprint uses swept rectangular body checks for VoxNav-GPU.\n"
+                "--legacy-footprint uses the uninflated centerline check for VoxNav-GPU.\n"
+                "--no-reference-clearance disables the wall clearance for the VoxNav-GPU guide.\n"
+                "--batch-chunk-reads reads the support chunk below a vertical seam together "
+                "with the requested chunk.\n"
+                "--profile-nonholonomic records VoxNav-GPU search and footprint timings "
+                "and call counts.\n"
+                "--prefer-forward accepts a permitted single-gear shot from the start, then "
+                "tries forward-only search if needed.\n"
                 "A display connection is required for Vulkan.\n";
         }
 
@@ -63,11 +81,33 @@ namespace planner_benchmark {
                     options.compare_turns = true;
                 } else if (flag == "--compare-smac" && !options.compare_smac) {
                     options.compare_smac = true;
-                } else if (flag == "--legacy-footprint" && !options.legacy_footprint) {
-                    options.legacy_footprint = true;
+                } else if (flag == "--timing" && !options.timing) {
+                    options.timing = true;
+                } else if (flag == "--rectangular-footprint" &&
+                    options.footprint == default_footprint) {
+                    options.footprint = Footprint::CollisionMode::terrain_vehicle_bounds;
+                } else if (flag == "--legacy-footprint" &&
+                    options.footprint == default_footprint) {
+                    options.footprint = Footprint::CollisionMode::centerline;
+                } else if (flag == "--no-reference-clearance" && !options.no_reference_clearance) {
+                    options.no_reference_clearance = true;
+                } else if (flag == "--batch-chunk-reads" && !options.batch_chunk_reads) {
+                    options.batch_chunk_reads = true;
+                } else if (flag == "--profile-nonholonomic" && !options.profile_nonholonomic) {
+                    options.profile_nonholonomic = true;
+                } else if (flag == "--prefer-forward" &&
+                    options.motion_direction_policy == MotionDirectionPolicy::allow_reverse) {
+                    options.motion_direction_policy = MotionDirectionPolicy::prefer_forward;
                 } else {
                     return std::nullopt;
                 }
+            }
+            if (options.timing &&
+                (!options.compare_smac || options.compare_turns ||
+                 options.footprint != default_footprint || options.no_reference_clearance ||
+                 options.batch_chunk_reads ||
+                 options.motion_direction_policy != MotionDirectionPolicy::allow_reverse)) {
+                return std::nullopt;
             }
             return options;
         }
@@ -127,24 +167,52 @@ namespace planner_benchmark {
             std::optional<std::size_t> reference_waypoints;
             std::optional<PathMetrics> path;
             std::string details;
+            std::optional<OccupancyGrid3D::ChunkReadbacks> readbacks;
+            std::optional<double> nonholonomic_astar_ms;
+            std::optional<NonholonomicAStar::SearchProfile> nonholonomic_profile;
+            std::optional<double> scene_load_ms;
+            std::optional<double> voxel_preload_ms;
+            std::optional<int> sample;
+            std::optional<double> initialize_ms;
+            std::optional<double> plain_astar_ms;
         };
 
         struct PlannerProfile {
             std::string_view planner;
             std::string_view reference_mode;
             std::string_view goal_connection_mode;
+            std::optional<double> preferred_reference_clearance_m;
+            std::optional<bool> batch_chunk_reads;
+            std::optional<std::string_view> motion_direction_policy;
         };
+
+        std::string_view voxnav_planner_name(Footprint::CollisionMode footprint) {
+            switch (footprint) {
+                case Footprint::CollisionMode::inflated_map:
+                    return "voxnav_gpu_inflated_map";
+                case Footprint::CollisionMode::vehicle_bounds:
+                case Footprint::CollisionMode::terrain_vehicle_bounds:
+                    return "voxnav_gpu_vehicle_bounds";
+                case Footprint::CollisionMode::centerline:
+                    return "voxnav_gpu";
+            }
+            throw std::logic_error("Unknown VoxNav-GPU footprint mode.");
+        }
 
         PlannerProfile voxnav_profile(
             ReferencePathMode mode,
             GoalConnectionMode connection,
-            Footprint::CollisionMode footprint)
+            double preferred_reference_clearance_m,
+            const Options& options)
         {
             return {
-                footprint == Footprint::CollisionMode::vehicle_bounds
-                    ? "voxnav_gpu_vehicle_bounds" : "voxnav_gpu",
+                voxnav_planner_name(options.footprint),
                 mode == ReferencePathMode::unimpended ? "unimpended" : "raw_a_star",
-                connection == GoalConnectionMode::near_goal_only ? "near_goal_only" : "normal"
+                connection == GoalConnectionMode::near_goal_only ? "near_goal_only" : "normal",
+                preferred_reference_clearance_m,
+                options.batch_chunk_reads,
+                options.motion_direction_policy == MotionDirectionPolicy::prefer_forward
+                    ? "prefer_forward" : "allow_reverse"
             };
         }
 
@@ -229,18 +297,32 @@ namespace planner_benchmark {
             PresetRunner& runner,
             const planner_test_scene::Scene& scene,
             ReferencePathMode mode,
-            GoalConnectionMode connection)
+            GoalConnectionMode connection,
+            MotionDirectionPolicy motion_direction_policy,
+            double scene_load_ms)
         {
-            const auto result = runner.plan(scene.start, scene.goal, mode, connection);
+            const auto result = runner.plan(
+                scene.start,
+                scene.goal,
+                mode,
+                connection,
+                motion_direction_policy
+            );
             const auto termination = termination_name(result.termination);
             Run run{
                 .status = termination,
                 .termination = termination,
                 .expanded_states = result.expanded_states,
-                .details = result.error
+                .details = result.error,
+                .readbacks = result.chunk_readbacks,
+                .nonholonomic_profile = result.nonholonomic_profile,
+                .scene_load_ms = scene_load_ms
             };
             if (result.termination != SearchTermination::error || result.total_time_ms > 0) {
                 run.plan_ms = result.total_time_ms;
+                run.nonholonomic_astar_ms = result.nonholonomic_astar_time_ms;
+                run.initialize_ms = result.initialize_time_ms;
+                run.plain_astar_ms = result.plain_astar_time_ms;
             }
             if (result.termination == SearchTermination::error) {
                 return run;
@@ -271,7 +353,10 @@ namespace planner_benchmark {
         constexpr PlannerProfile smac_profile{
             "nav2_smac_hybrid_reeds_shepp_" CELERIS_SMAC_VERSION,
             "",
-            "smac_analytic"
+            "smac_analytic",
+            std::nullopt,
+            std::nullopt,
+            std::nullopt
         };
 
         std::string_view termination_name(SmacTermination termination) {
@@ -290,17 +375,22 @@ namespace planner_benchmark {
             return "unknown_termination";
         }
 
-        Run run_smac(
-            SmacRunner& runner,
-            const planner_test_scene::Scene& scene,
-            const VehicleGeometry& vehicle)
-        {
+        double load_smac_scene(SmacRunner& runner, const planner_test_scene::Scene& scene) {
+            const auto start = Clock::now();
             runner.load(scene.pillars, {
                 .camera = preset_grid_view,
                 .radius = preset_grid_radius,
                 .chunk_size = preset_grid_chunk_size,
                 .origin = glm::dvec2(0.0)
             });
+            return Milliseconds(Clock::now() - start).count();
+        }
+
+        Run run_smac(
+            SmacRunner& runner,
+            const planner_test_scene::Scene& scene,
+            const VehicleGeometry& vehicle)
+        {
             const auto result = runner.plan(
                 {scene.start.position, scene.start.heading},
                 {scene.goal.position, scene.goal.heading}
@@ -319,6 +409,18 @@ namespace planner_benchmark {
             return run;
         }
 #endif
+
+        void write_readback(CsvRow& row, const OccupancyGrid3D::ReadbackMetrics* stats) {
+            row.field(stats ? std::optional(stats->chunks) : std::nullopt);
+            row.field(stats ? std::optional(stats->submissions) : std::nullopt);
+            row.field(stats ? std::optional(stats->total_ms) : std::nullopt);
+            row.field(stats ? std::optional(stats->fence_wait_ms) : std::nullopt);
+        }
+
+        void write_search_timer(CsvRow& row, const AvgTimer* timer) {
+            row.field(timer ? std::optional(timer->total_ms()) : std::nullopt);
+            row.field(timer ? std::optional(timer->n) : std::nullopt);
+        }
 
         void write_run(
             std::ostream& out,
@@ -354,8 +456,93 @@ namespace planner_benchmark {
             constexpr double degrees = 180.0 / std::numbers::pi_v<double>;
             row.field(path ? std::optional(path->goal_heading_error_rad * degrees) : std::nullopt);
             row.field(run.details);
+            row.field(profile.preferred_reference_clearance_m);
+            row.field(profile.batch_chunk_reads);
+            const auto* readbacks = run.readbacks ? &*run.readbacks : nullptr;
+            write_readback(row, readbacks ? &readbacks->raw : nullptr);
+            write_readback(row, readbacks ? &readbacks->guide : nullptr);
+            write_readback(row, readbacks ? &readbacks->body : nullptr);
+            row.field(run.nonholonomic_astar_ms);
+            const auto* search = run.nonholonomic_profile ? &*run.nonholonomic_profile : nullptr;
+            write_search_timer(row, search ? &search->shot : nullptr);
+            write_search_timer(row, search ? &search->shot_passability : nullptr);
+            write_search_timer(row, search ? &search->primitive_passability : nullptr);
+            write_search_timer(row, search ? &search->heuristic : nullptr);
+
+            const auto* footprint = search ? &search->footprint : nullptr;
+            write_search_timer(row, footprint ? &footprint->ground : nullptr);
+            write_search_timer(row, footprint ? &footprint->support : nullptr);
+            write_search_timer(row, footprint ? &footprint->body_pose : nullptr);
+            write_search_timer(row, footprint ? &footprint->body_sweep : nullptr);
+            row.field(run.scene_load_ms);
+            row.field(profile.motion_direction_policy);
+            row.field(run.voxel_preload_ms);
+            row.field(run.sample);
+            row.field(run.initialize_ms);
+            row.field(run.plain_astar_ms);
             out << '\n';
         }
+
+#ifdef CELERIS_HAS_SMAC
+        void require_measured_run(const Run& run) {
+            if (!run.plan_ms || run.termination == "error") {
+                throw std::runtime_error("Planner did not complete a timing sample: " + run.details);
+            }
+
+            if (run.readbacks &&
+                (run.readbacks->raw.submissions || run.readbacks->guide.submissions ||
+                 run.readbacks->body.submissions)) {
+                throw std::runtime_error("A timing sample issued an occupancy chunk readback.");
+            }
+        }
+
+        void run_timing_scene(
+            std::ostream& out,
+            const planner_test_scene::Group& group,
+            const planner_test_scene::Choice& choice,
+            const planner_test_scene::Scene& scene,
+            PresetRunner& voxnav,
+            SmacRunner& smac,
+            const PlannerProfile& profile,
+            double voxnav_load_ms)
+        {
+            const double smac_load_ms = load_smac_scene(smac, scene);
+            const auto start = Clock::now();
+            voxnav.preload_voxel_cache();
+            const double preload_ms = Milliseconds(Clock::now() - start).count();
+
+            for (int sample = 0; sample <= timing_samples; ++sample) {
+                const bool smac_first = sample % 2 == 0;
+                Run smac_run;
+                if (smac_first) {
+                    smac_run = run_smac(smac, scene, voxnav.vehicle());
+                }
+                auto voxnav_run = run_voxnav(
+                    voxnav,
+                    scene,
+                    ReferencePathMode::unimpended,
+                    GoalConnectionMode::normal,
+                    MotionDirectionPolicy::allow_reverse,
+                    voxnav_load_ms
+                );
+                if (!smac_first) {
+                    smac_run = run_smac(smac, scene, voxnav.vehicle());
+                }
+                require_measured_run(voxnav_run);
+                require_measured_run(smac_run);
+                if (sample == 0) {
+                    continue; // One independent warm-up per planner.
+                }
+
+                voxnav_run.sample = sample;
+                voxnav_run.voxel_preload_ms = preload_ms;
+                smac_run.sample = sample;
+                smac_run.scene_load_ms = smac_load_ms;
+                write_run(out, group, choice, profile, voxnav_run);
+                write_run(out, group, choice, smac_profile, smac_run);
+            }
+        }
+#endif
     }
 
     void run_benchmark(std::ostream& out, const Options& options) {
@@ -363,17 +550,34 @@ namespace planner_benchmark {
             "goal_position_tolerance_m,goal_heading_tolerance_rad,termination,status,plan_ms,"
             "validation_ms,expanded_states,unimpended_path_ms,plain_astar_points,"
             "reference_waypoints,length_m,reverse_length_m,gear_changes,"
-            "min_clearance_m,goal_position_error_m,goal_heading_error_deg,details\n";
+            "min_clearance_m,goal_position_error_m,goal_heading_error_deg,details,"
+            "preferred_reference_clearance_m,batch_chunk_reads,"
+            "raw_chunks_read,raw_read_submissions,raw_read_ms,raw_fence_wait_ms,"
+            "guide_chunks_read,guide_read_submissions,guide_read_ms,guide_fence_wait_ms,"
+            "body_chunks_read,body_read_submissions,body_read_ms,body_fence_wait_ms,"
+            "nonholonomic_astar_ms,shot_ms,shot_calls,shot_passability_ms,shot_passability_calls,"
+            "primitive_passability_ms,primitive_passability_calls,heuristic_ms,heuristic_calls,"
+            "footprint_ground_ms,footprint_ground_calls,footprint_support_ms,footprint_support_calls,"
+            "footprint_body_pose_ms,footprint_body_pose_calls,"
+            "footprint_body_sweep_ms,footprint_body_sweep_calls,scene_load_ms,"
+            "motion_direction_policy,voxel_preload_ms,sample,initialize_ms,plain_astar_ms\n";
 
         constexpr std::array modes{
             ReferencePathMode::unimpended,
             ReferencePathMode::raw_a_star
         };
         const auto active_modes = std::span(modes).first(options.compare_turns ? modes.size() : 1);
-        const auto footprint = options.legacy_footprint
-            ? Footprint::CollisionMode::centerline
-            : Footprint::CollisionMode::vehicle_bounds;
-        PresetRunner runner(PresetRunner::GoalAcceptance::tolerance, footprint);
+        const auto footprint = options.footprint;
+        const bool use_reference_clearance = !options.no_reference_clearance &&
+            footprint != Footprint::CollisionMode::inflated_map;
+        PresetRunner runner(
+            PresetRunner::GoalAcceptance::tolerance,
+            footprint,
+            use_reference_clearance,
+            options.batch_chunk_reads,
+            options.profile_nonholonomic
+        );
+        const auto clearance = use_reference_clearance ? runner.vehicle().size.x * 0.5 : 0.0;
 #ifdef CELERIS_HAS_SMAC
         std::optional<SmacRunner> smac;
         if (options.compare_smac) {
@@ -393,26 +597,39 @@ namespace planner_benchmark {
                 if (options.compare_turns && !right_angle) {
                     continue;
                 }
-                const auto connection = right_angle
+                const auto connection = right_angle && !options.timing
                     ? GoalConnectionMode::near_goal_only
                     : GoalConnectionMode::normal;
-                auto profile = voxnav_profile(active_modes.front(), connection, footprint);
+                auto profile = voxnav_profile(active_modes.front(), connection, clearance, options);
                 try {
                     const auto scene = planner_test_scene::make(choice.preset);
+                    const auto load_start = Clock::now();
                     runner.load(scene);
-                    for (const auto mode : active_modes) {
-                        profile = voxnav_profile(mode, connection, footprint);
-                        write_run(
-                            out,
-                            group,
-                            choice,
-                            profile,
-                            run_voxnav(runner, scene, mode, connection)
+                    const auto scene_load_ms = Milliseconds(Clock::now() - load_start).count();
+#ifdef CELERIS_HAS_SMAC
+                    if (options.timing) {
+                        run_timing_scene(
+                            out, group, choice, scene, runner, *smac, profile, scene_load_ms
                         );
+                        continue;
+                    }
+#endif
+                    for (const auto mode : active_modes) {
+                        profile = voxnav_profile(mode, connection, clearance, options);
+                        const auto run = run_voxnav(
+                            runner,
+                            scene,
+                            mode,
+                            connection,
+                            options.motion_direction_policy,
+                            scene_load_ms
+                        );
+                        write_run(out, group, choice, profile, run);
                     }
 #ifdef CELERIS_HAS_SMAC
                     if (smac) {
                         profile = smac_profile;
+                        load_smac_scene(*smac, scene);
                         write_run(
                             out,
                             group,

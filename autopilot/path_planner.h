@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <thread>
 #include <vector>
@@ -37,6 +38,7 @@ public:
         Footprint::CollisionMode footprint_collision = Footprint::CollisionMode::centerline;
         NonholonomicAStar::NonholonomicAStarDesc nonholonomic_astar;
         bool publish_search_progress = false;
+        bool batch_chunk_reads = false;
     };
 
     struct PathPlannerResult {
@@ -60,6 +62,8 @@ public:
         SearchTermination termination = SearchTermination::not_finished;
         // States whose motion primitives were expanded. A direct shot from the start counts zero.
         uint64_t expanded_states = 0;
+        OccupancyGrid3D::ChunkReadbacks chunk_readbacks;
+        std::optional<NonholonomicAStar::SearchProfile> nonholonomic_profile;
     };
 
     struct SearchProgress {
@@ -100,11 +104,24 @@ public:
     void start(VulkanSubmitContext&& submit_context);
     void stop() noexcept;
 
+    /*
+        Prepare a frozen map while the planner is idle. Subsequent requests use
+        only the supplied raw chunks, including listed empty chunks. Keep the
+        underlying map fixed until replacing the snapshot or clearing the cache.
+        After a failed preload, prepare another snapshot or clear the cache before
+        submitting a request.
+    */
+    void preload_occupancy_chunks(std::span<const glm::ivec3> positions);
+
+    // Discard the snapshot and restore live readback for future requests.
+    void clear_occupancy_cache();
+
     uint64_t request_path_replan(
         NonholonomicPos start_pos,
         NonholonomicPos goal_pos,
         ReferencePathMode reference_path_mode = ReferencePathMode::unimpended,
-        GoalConnectionMode goal_connection_mode = GoalConnectionMode::normal);
+        GoalConnectionMode goal_connection_mode = GoalConnectionMode::normal,
+        MotionDirectionPolicy direction_policy = MotionDirectionPolicy::allow_reverse);
 
     // Applies to planners with live progress enabled. Zero lets an active search run full speed.
     void set_search_speed(uint32_t expansions_per_second);
@@ -188,6 +205,7 @@ private:
     NonholonomicPos m_requested_goal;
     ReferencePathMode m_requested_reference_path_mode = ReferencePathMode::unimpended;
     GoalConnectionMode m_requested_goal_connection_mode = GoalConnectionMode::normal;
+    MotionDirectionPolicy m_requested_direction_policy = MotionDirectionPolicy::allow_reverse;
 
     void planner_loop(VulkanSubmitContext submit_context);
     void plan_path(
@@ -196,6 +214,7 @@ private:
         NonholonomicPos goal_pos,
         ReferencePathMode reference_path_mode,
         GoalConnectionMode goal_connection_mode,
+        MotionDirectionPolicy direction_policy,
         uint64_t request_id);
 
     // The caller holds m_request_mutex.

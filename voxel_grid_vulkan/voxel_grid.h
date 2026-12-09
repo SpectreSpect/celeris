@@ -90,6 +90,7 @@ public:
         uint32_t max_write_count;
         uint32_t inflation_size = 1u;
         uint32_t car_height_voxels = 3u;
+        bool terrain_footprint_inflation = false;
         uint32_t negative_x_inflation_size = 0u;
         uint32_t positive_x_inflation_size = 0u;
         uint32_t negative_y_inflation_size = 0u;
@@ -123,6 +124,7 @@ public:
         float generation_distance = 0.0f;
         uint32_t inflation_size = 1u;
         uint32_t car_height_voxels = 3u;
+        bool terrain_footprint_inflation = false;
         uint32_t negative_x_inflation_size = 0u;
         uint32_t positive_x_inflation_size = 0u;
         uint32_t negative_y_inflation_size = 0u;
@@ -307,15 +309,32 @@ public:
         uint32_t negative_z_inflation_size,
         uint32_t positive_z_inflation_size);
     VoxelGridChunk read_chunk(glm::ivec3 chunk_pos);
+
+    // Returns one chunk per position, in order, from a single GPU submission.
+    std::vector<VoxelGridChunk> read_chunks(
+        std::span<const glm::ivec3> positions,
+        double* fence_wait_ms = nullptr);
+
     bool check_footprint(glm::vec3 origin, glm::vec3 offsets, uint32_t max_step_up);
     /*
-        Returns the requested chunk's body occupancy. Each cell is solid in the
-        result if the source column contains an obstacle at that cell or in the
-        next height_in_voxels - 1 cells above it, including across a chunk boundary.
-        height_in_voxels must be in [1, chunk_size.y]. Missing source cells are empty.
-        Does not write to the source map or affect terrain support.
+        Returns an obstacle mask for one chunk, including inflation across chunk boundaries.
+        With zero horizontal radius, a cell is blocked by obstacles at its height or in the
+        next height_in_voxels - 1 cells above it. With positive radius and height 1, check
+        the square XZ neighborhood used by the reference planner at the cell's height.
+        Height must be in [1, chunk_size.y]. Missing source cells are empty.
+        The source map and its terrain support are unaffected by the returned mask.
     */
-    VoxelGridChunk read_and_inflate_chunk(glm::ivec3 chunk_pos, uint32_t height_in_voxels);
+    VoxelGridChunk read_and_inflate_chunk(
+        glm::ivec3 chunk_pos,
+        uint32_t height_in_voxels,
+        int horizontal_radius = 0);
+
+    std::vector<VoxelGridChunk> read_and_inflate_chunks(
+        std::span<const glm::ivec3> positions,
+        uint32_t height_in_voxels,
+        int horizontal_radius = 0,
+        double* fence_wait_ms = nullptr);
+
     glm::ivec3 chunk_pos_from_voxel_pos(glm::ivec3 voxel_pos);
     glm::ivec3 pos_in_chunk_from_global_voxel_pos(glm::ivec3 voxel_pos);
     glm::ivec3 pos_in_chunk_from_global_voxel_pos(glm::ivec3 chunk_pos, glm::ivec3 voxel_pos);
@@ -464,7 +483,15 @@ private:
 
     void seed_mesh_pool(VulkanCommandBuffer& commands);
 
-    void submit_compute_commands();
+    void submit_compute_commands(double* fence_wait_ms = nullptr);
+
+    template<class PushConstants>
+    std::vector<VoxelGridChunk> read_chunk_batch(
+        std::span<const glm::ivec3> positions,
+        PassInstance& pass,
+        VulkanBuffer& output,
+        PushConstants constants,
+        double* fence_wait_ms);
     
     void reset_load_list_counter(VulkanCommandBuffer& command_buffer);
     void reset_to_inflate_list_counter(VulkanCommandBuffer& command_buffer);
@@ -575,6 +602,11 @@ private:
     // void inflate_chunks_y(VulkanCommandBuffer& command_buffer, const VulkanBuffer& dispatch_arg);
     // void inflate_chunks_z(VulkanCommandBuffer& command_buffer, const VulkanBuffer& dispatch_arg);
     
-    void inflate_chunks(VulkanCommandBuffer& command_buffer, const VulkanBuffer& dispatch_arg);
+    void inflate_chunks(
+        VulkanCommandBuffer& commands,
+        VulkanBuffer& chunks,
+        bool terrain_footprint,
+        int max_source_y);
+
     void inflate_marked_chunks(VulkanCommandBuffer& command_buffer);
 };

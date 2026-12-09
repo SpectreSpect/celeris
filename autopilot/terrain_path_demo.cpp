@@ -16,12 +16,15 @@
 namespace {
     constexpr terrain::Settings flat_surface{.amplitude = 0.0f, .projection = 1.0f};
 
-    PathPlanner::Desc planner_desc(const VehicleGeometry& vehicle) {
+    PathPlanner::Desc planner_desc(
+        const VehicleGeometry& vehicle,
+        const VoxelGrid::VoxelGridParams& grid)
+    {
         PathPlanner::Desc desc;
         desc.publish_search_progress = true;
-        desc.footprint_horizontal_inflation = 0;
-        desc.footprint_vertical_inflation = 0;
-        desc.footprint_collision = Footprint::CollisionMode::vehicle_bounds;
+        desc.footprint_horizontal_inflation = grid.inflation_size;
+        desc.footprint_vertical_inflation = grid.car_height_voxels;
+        desc.footprint_collision = Footprint::CollisionMode::inflated_map;
         auto& search = desc.nonholonomic_astar;
         search.wheel_base = vehicle.front_axle_from_rear - vehicle.rear_axle_from_rear;
         search.allow_flying_over_precipices = false;
@@ -81,8 +84,7 @@ namespace {
         }
         switch (result.termination) {
             case planning::SmacTermination::found:
-                return "Smac route ready. " + std::to_string(result.expanded_states) +
-                    " states expanded.";
+                return "Smac route ready.";
             case planning::SmacTermination::expansion_limit:
                 return "Smac reached the expansion limit.";
             case planning::SmacTermination::no_path:
@@ -93,6 +95,30 @@ namespace {
                 return "Smac search failed.";
         }
         return "Smac search failed.";
+    }
+
+    std::string with_expansion_count(std::string status, uint64_t count) {
+        status += " " + std::to_string(count);
+        status += count == 1 ? " state expanded." : " states expanded.";
+        return status;
+    }
+
+    std::string voxnav_status(const PathPlanner::PathPlannerResult& result) {
+        if (!result.error.empty()) {
+            return result.error;
+        }
+        switch (result.termination) {
+            case SearchTermination::found:
+                return "VoxNav route ready.";
+            case SearchTermination::expansion_limit:
+                return "VoxNav reached the expansion limit.";
+            case SearchTermination::no_reference:
+                return "VoxNav could not build a grid route.";
+            case SearchTermination::invalid_endpoints:
+                return "VoxNav could not use the requested start or goal.";
+            default:
+                return "VoxNav did not find a route.";
+        }
     }
 }
 
@@ -124,7 +150,7 @@ TerrainPathDemo::TerrainPathDemo(
             grid,
             m_collision_detector,
             vehicle,
-            planner_desc(vehicle)
+            planner_desc(vehicle, grid.params())
         ),
         m_vehicle(vehicle)
 {
@@ -140,8 +166,10 @@ void TerrainPathDemo::select_test_scene(std::optional<planner_test_scene::Preset
         return;
     }
     m_goal_connection_mode = GoalConnectionMode::normal;
+    m_motion_direction_policy = MotionDirectionPolicy::allow_reverse;
     if (preset && planner_test_scene::is_right_angle_turn(*preset)) {
         m_goal_connection_mode = GoalConnectionMode::near_goal_only;
+        m_motion_direction_policy = MotionDirectionPolicy::prefer_forward;
     }
 
     if (preset) {
@@ -296,13 +324,7 @@ void TerrainPathDemo::set_reference_path_mode(ReferencePathMode mode) {
         return;
     }
     m_reference_path_mode = mode;
-    if (m_voxnav_result) {
-        m_voxnav_result.reset();
-        if (m_selected_planner == TerrainPlanner::voxnav) {
-            m_overlay.clear_result();
-            m_status = "Reference changed. Build the route again.";
-        }
-    }
+    clear_voxnav_result("Reference changed. Build the route again.");
 }
 
 GoalConnectionMode TerrainPathDemo::goal_connection_mode() const noexcept {
@@ -314,13 +336,19 @@ void TerrainPathDemo::set_goal_connection_mode(GoalConnectionMode mode) {
         return;
     }
     m_goal_connection_mode = mode;
-    if (m_voxnav_result) {
-        m_voxnav_result.reset();
-        if (m_selected_planner == TerrainPlanner::voxnav) {
-            m_overlay.clear_result();
-            m_status = "Goal connection mode changed. Build the route again.";
-        }
+    clear_voxnav_result("Goal connection mode changed. Build the route again.");
+}
+
+MotionDirectionPolicy TerrainPathDemo::motion_direction_policy() const noexcept {
+    return m_motion_direction_policy;
+}
+
+void TerrainPathDemo::set_motion_direction_policy(MotionDirectionPolicy policy) {
+    if (busy() || m_motion_direction_policy == policy) {
+        return;
     }
+    m_motion_direction_policy = policy;
+    clear_voxnav_result("Direction preference changed. Build the route again.");
 }
 
 bool TerrainPathDemo::build_path(const Camera& camera) {
@@ -347,7 +375,8 @@ bool TerrainPathDemo::build_path(const Camera& camera) {
         start,
         goal,
         m_reference_path_mode,
-        m_goal_connection_mode
+        m_goal_connection_mode,
+        m_motion_direction_policy
     );
     m_active_search = ActiveSearch{
         request_id,
@@ -430,7 +459,7 @@ void TerrainPathDemo::poll_result() {
         m_overlay.set_guide_path(*progress.reference_path);
     }
     if (progress.reference_waypoints) {
-        m_overlay.set_reference_waypoints(*progress.reference_waypoints);
+        m_overlay.set_reference_waypoints(*progress.reference_waypoints, m_reference_path_mode);
     }
     if (!progress.segments.empty()) {
         m_overlay.append_motion_trace(progress.segments);
@@ -450,22 +479,17 @@ void TerrainPathDemo::poll_smac() {
         show_route({
             TerrainRouteOverlay::geometry(result.path),
             m_smac_origin,
-            smac_status(result)
+            with_expansion_count(smac_status(result), result.expanded_states)
         });
     }
 }
 
 void TerrainPathDemo::show_result(const PathPlanner::PathPlannerResult& result, glm::dvec2 origin) {
-    std::string status = result.error;
-    if (status.empty()) {
-        status = result.nonholonomic_astar_path.empty()
-            ? "No route found to the goal with the requested heading."
-            : "VoxNav route ready.";
-    }
+    auto status = with_expansion_count(voxnav_status(result), result.expanded_states);
     if (result.motion_trace.truncated) {
         status += " The search display reached its segment limit.";
     }
-    show_route({m_overlay.geometry(result), origin, std::move(status)});
+    show_route({m_overlay.geometry(result, m_reference_path_mode), origin, std::move(status)});
 }
 
 void TerrainPathDemo::show_route(DisplayedRoute route) {
@@ -495,6 +519,17 @@ void TerrainPathDemo::clear_result(const char* status) {
     m_voxnav_result.reset();
     m_smac_result.reset();
     m_status = status;
+}
+
+void TerrainPathDemo::clear_voxnav_result(const char* status) {
+    if (!m_voxnav_result) {
+        return;
+    }
+    m_voxnav_result.reset();
+    if (m_selected_planner == TerrainPlanner::voxnav) {
+        m_overlay.clear_result();
+        m_status = status;
+    }
 }
 
 void TerrainPathDemo::stop() noexcept {

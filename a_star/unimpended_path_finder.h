@@ -49,7 +49,8 @@ public:
         uint32_t max_drop,
         bool allow_flying_over_precipices = false,
         bool allow_diagonal_moves = true,
-        uint32_t start_id = 0u
+        uint32_t start_id = 0u,
+        int clearance_voxels = 0
     );
 
 struct FinderBuffers {
@@ -85,9 +86,10 @@ private:
         uint32_t count_astar_points,
         uint32_t max_step_up,
         uint32_t max_drop,
-        bool allow_flying_over_precipices = false,
-        bool allow_diagonal_moves = true,
-        uint32_t start_id = 0u
+        bool allow_flying_over_precipices,
+        bool allow_diagonal_moves,
+        uint32_t start_id,
+        int clearance_voxels
     );
 
     bool is_direct_path_unimpended(
@@ -97,7 +99,8 @@ private:
         uint32_t max_step_up,
         uint32_t max_drop,
         bool allow_flying_over_precipices,
-        bool allow_diagonal_moves
+        bool allow_diagonal_moves,
+        int clearance_voxels
     );
 
     std::vector<glm::ivec3> build_path_from_max_unimpended_path_indices(const std::vector<glm::ivec4>& astar_path);

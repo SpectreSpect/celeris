@@ -11,68 +11,12 @@ int sign_i(int v) {
     return v < 0 ? -1 : (v > 0 ? 1 : 0);
 }
 
-struct VoxelLookupCache {
-    bool valid;
-    bool found;
-    ivec3 chunk_coord;
-    uint chunk_id;
-};
+#include "../../voxel_grid/chunk_pool/guide_inflation.inc"
 
-void init_voxel_lookup_cache(out VoxelLookupCache cache) {
-    cache.valid = false;
-    cache.found = false;
-    cache.chunk_coord = ivec3(0);
-    cache.chunk_id = INVALID_ID;
-}
-
-bool cached_chunk_contains(VoxelLookupCache cache, ivec3 pos, out ivec3 local_pos) {
-    if (!cache.valid) return false;
-
-    local_pos = pos - cache.chunk_coord * u_chunk_dim.xyz;
-    return all(greaterThanEqual(local_pos, ivec3(0))) &&
-           all(lessThan(local_pos, u_chunk_dim.xyz));
-}
-
-uint voxel_flags(ivec3 pos, inout VoxelLookupCache cache) {
-    ivec3 local_pos;
-    if (cached_chunk_contains(cache, pos, local_pos)) {
-        if (!cache.found) return 0u;
-
-        VoxelData voxel_data = voxel_data_in_chunk(cache.chunk_id, local_pos);
-        return read_voxel_flags(voxel_data.type_flags);
-    }
-
-    ivec3 chunk_pos = floor_div(pos, u_chunk_dim.xyz);
-    local_pos = pos - chunk_pos * u_chunk_dim.xyz;
-
-    cache.valid = true;
-    cache.found = false;
-    cache.chunk_coord = chunk_pos;
-    cache.chunk_id = INVALID_ID;
-
-    uvec2 key = pack_key_uvec2(chunk_pos, u_pack_offset, u_pack_bits);
-    uint slot_id = chunk_hash_table_lookup_hash_table_slot_id(key, true);
-    if (slot_id == INVALID_ID) return 0u;
-
-    cache.found = true;
-    cache.chunk_id = chunk_hash_table_slots[slot_id].value;
-
-    VoxelData voxel_data = voxel_data_in_chunk(cache.chunk_id, local_pos);
-    return read_voxel_flags(voxel_data.type_flags);
-}
-
-bool is_blocking_voxel(ivec3 pos, inout VoxelLookupCache cache) {
-    uint flags = voxel_flags(pos, cache);
-    return (flags & (
-        VOXEL_VISABILITY_FLAG_BIT |
-        VOXEL_INFLATED_BIT |
-        VOXEL_CURVATURE_LIMIT_EXCEEDED_BIT
-    )) != 0u;
-}
-
-bool is_ground_voxel(ivec3 pos, inout VoxelLookupCache cache) {
-    uint flags = voxel_flags(pos, cache);
-    bool ground = (flags & (VOXEL_VISABILITY_FLAG_BIT | VOXEL_INFLATED_BIT)) != 0u;
+bool is_standable_ground(uint flags) {
+    uint ground_flags = u_require_solid_ground != 0u
+        ? VOXEL_VISABILITY_FLAG_BIT : VOXEL_VISABILITY_FLAG_BIT | VOXEL_INFLATED_BIT;
+    bool ground = (flags & ground_flags) != 0u;
     bool curvature_limit_exceeded = (flags & VOXEL_CURVATURE_LIMIT_EXCEEDED_BIT) != 0u;
     return ground && !curvature_limit_exceeded;
 }
@@ -87,7 +31,7 @@ int voxel_y_offset(ivec3 pos, uint max_step_up_u, uint max_drop_u, inout VoxelLo
         VOXEL_INFLATED_BIT |
         VOXEL_CURVATURE_LIMIT_EXCEEDED_BIT
     )) != 0u) {
-        if ((flags & VOXEL_CURVATURE_LIMIT_EXCEEDED_BIT) != 0u) {
+        if (!is_standable_ground(flags)) {
             return max_step_up + 1;
         }
 
@@ -95,7 +39,7 @@ int voxel_y_offset(ivec3 pos, uint max_step_up_u, uint max_drop_u, inout VoxelLo
             ivec3 stand_pos = pos + ivec3(0, dy, 0);
 
             if (!is_blocking_voxel(stand_pos, cache)) {
-                return is_ground_voxel(stand_pos - ivec3(0, 1, 0), cache)
+                return is_standable_ground(voxel_flags(stand_pos - ivec3(0, 1, 0), cache))
                     ? dy
                     : max_step_up + 1;
             }
@@ -113,7 +57,7 @@ int voxel_y_offset(ivec3 pos, uint max_step_up_u, uint max_drop_u, inout VoxelLo
             return -(max_drop + 1);
         }
 
-        if (!is_blocking_voxel(stand_pos, cache) && is_ground_voxel(ground_pos, cache)) {
+        if (!is_blocking_voxel(stand_pos, cache) && is_standable_ground(ground_flags)) {
             return -drop;
         }
     }
@@ -212,10 +156,13 @@ bool try_make_step(ivec3 pos, ivec2 step_dir_xz, out ivec3 next, inout VoxelLook
     return false;
 }
 
-bool make_step(inout ivec3 current_pos, ivec2 step_dir_xz, inout VoxelLookupCache cache) {
+bool make_step(
+    inout ivec3 current_pos, ivec2 step_dir_xz, int clearance, inout VoxelLookupCache cache
+) {
     ivec3 next;
 
-    if (!try_make_step(current_pos, step_dir_xz, next, cache)) {
+    if (!try_make_step(current_pos, step_dir_xz, next, cache) ||
+        !has_guide_clearance(next, clearance, cache)) {
         return false;
     }
 
@@ -223,7 +170,9 @@ bool make_step(inout ivec3 current_pos, ivec2 step_dir_xz, inout VoxelLookupCach
     return true;
 }
 
-bool make_diagonal_step(inout ivec3 current_pos, ivec2 step_dir_xz, inout VoxelLookupCache cache) {
+bool make_diagonal_step(
+    inout ivec3 current_pos, ivec2 step_dir_xz, int clearance, inout VoxelLookupCache cache
+) {
     if (u_allow_diagonal_moves == 0u) {
         return false;
     }
@@ -233,15 +182,21 @@ bool make_diagonal_step(inout ivec3 current_pos, ivec2 step_dir_xz, inout VoxelL
         return false;
     }
 
+    if (!has_guide_clearance(next, clearance, cache) ||
+        !has_guide_clearance(ivec3(current_pos.x, next.y, next.z), clearance, cache) ||
+        !has_guide_clearance(ivec3(next.x, next.y, current_pos.z), clearance, cache)) {
+        return false;
+    }
+
     current_pos = next;
     return true;
 }
 
-bool is_path_unimpended(ivec3 from_pos, ivec3 to_pos) {
+bool is_path_unimpended(ivec3 from_pos, ivec3 to_pos, int clearance) {
     VoxelLookupCache cache;
     init_voxel_lookup_cache(cache);
 
-    if (is_blocking_voxel(from_pos, cache))
+    if (is_blocking_voxel(from_pos, cache) || !has_guide_clearance(from_pos, clearance, cache))
         return false;
     
     ivec3 diff = to_pos - from_pos;
@@ -262,12 +217,12 @@ bool is_path_unimpended(ivec3 from_pos, ivec3 to_pos) {
 
     while (abs_offset.x < abs_diff.x || abs_offset.z < abs_diff.z) {
         if (abs_diff.x == 0) {
-            if (!make_step(current_pos, ivec2(0, sign_dir.z), cache))
+            if (!make_step(current_pos, ivec2(0, sign_dir.z), clearance, cache))
                 return false;
 
             abs_offset.z++;
         } else if (abs_diff.z == 0) {
-            if (!make_step(current_pos, ivec2(sign_dir.x, 0), cache))
+            if (!make_step(current_pos, ivec2(sign_dir.x, 0), clearance, cache))
                 return false;
 
             abs_offset.x++;
@@ -276,25 +231,30 @@ bool is_path_unimpended(ivec3 from_pos, ivec3 to_pos) {
             int rhs = (2 * abs_offset.z + 1) * abs_diff.x;
 
             if (lhs < rhs) {
-                if (!make_step(current_pos, ivec2(sign_dir.x, 0), cache))
+                if (!make_step(current_pos, ivec2(sign_dir.x, 0), clearance, cache))
                     return false;
 
                 abs_offset.x++;
             } else if (lhs > rhs) {
-                if (!make_step(current_pos, ivec2(0, sign_dir.z), cache))
+                if (!make_step(current_pos, ivec2(0, sign_dir.z), clearance, cache))
                     return false;
 
                 abs_offset.z++;
             } else {
                 ivec3 next;
 
-                if (make_diagonal_step(current_pos, ivec2(sign_dir.x, sign_dir.z), cache)) {
+                if (make_diagonal_step(current_pos, ivec2(sign_dir.x, sign_dir.z), clearance, cache)) {
                     abs_offset += ivec3(1, 0, 1);
                     continue;
                 }
 
+                if (clearance > 0) {
+                    // Trying only one side would miss the other cell touched at the corner.
+                    return false;
+                }
+
                 if (try_make_step(current_pos, ivec2(sign_dir.x, 0), next, cache) && 
-                    make_step(next, ivec2(0, sign_dir.z), cache))
+                    make_step(next, ivec2(0, sign_dir.z), 0, cache))
                 {
                     current_pos = next;
                     abs_offset += ivec3(1, 0, 1);
@@ -302,7 +262,7 @@ bool is_path_unimpended(ivec3 from_pos, ivec3 to_pos) {
                 }
 
                 if (try_make_step(current_pos, ivec2(0, sign_dir.z), next, cache) && 
-                    make_step(next, ivec2(sign_dir.x, 0), cache))
+                    make_step(next, ivec2(sign_dir.x, 0), 0, cache))
                 {
                     current_pos = next;
                     abs_offset += ivec3(1, 0, 1);

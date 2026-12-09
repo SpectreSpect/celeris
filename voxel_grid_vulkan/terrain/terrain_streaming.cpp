@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 
 #include "../../camera/camera.h"
@@ -143,6 +144,7 @@ struct VoxelGrid::TerrainUpdate {
     glm::mat4 view_projection;
     bool membership_changed;
     bool refresh_all;
+    int max_source_y = std::numeric_limits<int>::max();
 
     [[nodiscard]]
     bool changes_chunks() const noexcept {
@@ -235,6 +237,10 @@ void VoxelGrid::record_terrain_update(
         }
         select_terrain_chunks(commands, update);
         generate_queued_chunks(commands, initializer);
+        if (m_params.terrain_footprint_inflation) {
+            // Generation and sphere selection already queue the affected one-chunk halo.
+            inflate_chunks(commands, m_buffers.dirty_list, true, update.max_source_y);
+        }
         build_mesh_from_dirty(commands, math_utils::BITS, math_utils::OFFSET, true);
     }
     record_terrain_draw(commands, update.view_projection, update.local_position);
@@ -306,11 +312,17 @@ void VoxelGrid::update_terrain(
     apply_pending_generation_changes();
     const auto* previous = std::get_if<terrain::Settings>(&m_terrain_source);
     const bool changed = !previous || *previous != settings;
-    if (!m_terrain_region || changed) {
-        terrain::voxel_height_range(settings, m_params.voxel_size.y);
-    }
     const float aspect = static_cast<float>(window.width()) / window.height();
-    const auto update = prepare_terrain_update(camera, aspect, changed);
+    auto update = prepare_terrain_update(camera, aspect, changed);
+    const bool limit_inflation = m_params.terrain_footprint_inflation &&
+        update.changes_chunks() && !m_generation.has_additional_stages();
+    if (!m_terrain_region || changed || limit_inflation) {
+        const auto heights = terrain::voxel_height_range(settings, m_params.voxel_size.y);
+        if (limit_inflation) {
+            update.max_source_y = heights.max_y;
+        }
+    }
+
     terrain::PerlinChunkGenerator perlin(
         m_pass_instances.generate_perlin_chunks_pi,
         m_buffers.terrain_noise_origins,
@@ -342,7 +354,15 @@ void VoxelGrid::update_flat_terrain(
     const auto* previous = std::get_if<Pillars>(&m_terrain_source);
     const bool changed = !previous || !std::ranges::equal(pillars, *previous);
     const float aspect = static_cast<float>(window.width()) / window.height();
-    const auto update = prepare_terrain_update(camera, aspect, changed, world_view);
+    auto update = prepare_terrain_update(camera, aspect, changed, world_view);
+    if (m_params.terrain_footprint_inflation &&
+        update.changes_chunks() && !m_generation.has_additional_stages()) {
+        int max_height = 0;
+        for (const auto& pillar : pillars) {
+            max_height = std::max(max_height, pillar.height);
+        }
+        update.max_source_y = max_height - 1;
+    }
 
     Pillars next;
     if (changed) {

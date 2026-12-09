@@ -19,6 +19,7 @@
 #include "../utils/avg_timer.h"
 #include "a_star_structures.h"
 #include "goal_connection_mode.h"
+#include "motion_direction_policy.h"
 #include "motion_trace.h"
 #include "reference_path_mode.h"
 #include "../math_utils.h"
@@ -73,6 +74,16 @@ public:
         float reeds_shepp_gear_switch_penalty = 5.0f;
         float reeds_shepp_backtrack_penalty = 10.0f;
         float unimpended_waypoint_reached_radius = 2.0f;
+        float reference_clearance_m = 0.0f;
+        bool profile_search = false;
+    };
+
+    struct SearchProfile {
+        AvgTimer shot;
+        AvgTimer shot_passability; // Included in shot.
+        AvgTimer primitive_passability;
+        AvgTimer heuristic;
+        Footprint::SearchProfile footprint;
     };
 
     struct NonholonomicAStarState {
@@ -145,17 +156,30 @@ public:
         const std::unordered_map<uint64_t, NonholonomicAStarCell>& closed_heap,
         NonholonomicPos pos);
     std::vector<NonholonomicPos> simulate_motion(NonholonomicPos start_pos, int steer, int direction);
+
+    enum class ShotDirectionPolicy {
+        unrestricted,
+        single_direction,
+        forward_only
+    };
+
     bool try_reeds_shepp_shot(
         NonholonomicPos& start,
         NonholonomicPos& end,
         std::vector<NonholonomicPos>& out_path,
-        std::optional<NonholonomicPos> previous_pos = std::nullopt);
+        std::optional<NonholonomicPos> previous_pos = std::nullopt,
+        ShotDirectionPolicy directions = ShotDirectionPolicy::unrestricted);
+
     bool try_finish_with_reeds_shepp(
         NonholonomicPos& from,
         NonholonomicPos& to,
-        std::optional<NonholonomicPos> previous_pos = std::nullopt);
+        std::optional<NonholonomicPos> previous_pos = std::nullopt,
+        ShotDirectionPolicy directions = ShotDirectionPolicy::unrestricted);
 
-    std::vector<glm::ivec3> find_unimpended_points(VulkanSubmitContext& submit_context, const PlainAstarData& astar_path_data);
+    std::vector<glm::ivec3> find_unimpended_points(
+        VulkanSubmitContext& submit_context,
+        const PlainAstarData& astar_path_data,
+        int clearance_voxels);
     std::vector<NonholonomicPos> prepare_unimpended_points(
         std::span<const glm::ivec3> reference_points,
         NonholonomicPos start_pos,
@@ -169,9 +193,16 @@ public:
         ReferencePathMode reference_path_mode = ReferencePathMode::unimpended,
         GoalConnectionMode goal_connection_mode = GoalConnectionMode::normal);
     bool find_nonholomic_path_step();
-    bool find_nonholomic_path(SearchObserver* observer = nullptr);
+
+    bool find_nonholomic_path(
+        SearchObserver* observer = nullptr,
+        MotionDirectionPolicy direction_policy = MotionDirectionPolicy::allow_reverse);
+
     OccupancyGrid3D& occupancy_grid() noexcept;
     NonholonomicAStarState& state() noexcept;
+
+    [[nodiscard]]
+    const std::optional<SearchProfile>& search_profile() const noexcept;
 
     // DistToPathData max_unimpended_dist_to_path(glm::vec3 pos, std::vector<glm::ivec3>& path, int start_id, glm::vec3 last_pos, bool replace_last_pos);
 
@@ -196,7 +227,16 @@ private:
 
     void remove_selected_trace();
 
+    void start_search_frontier();
+
+    bool search_step(bool forward_only, int expansion_limit);
+
     bool ground_endpoint(NonholonomicPos& pose);
+
+    Footprint::PathResult evaluate_motion_passability(
+        const std::vector<NonholonomicPos>& motion,
+        const NonholonomicPos& departure,
+        AvgTimer SearchProfile::* phase);
 
     struct SegmentWallIntersection {
         float t = 0.0f;
@@ -229,4 +269,5 @@ private:
     AvgTimer m_unimpended_path_time;
     AvgTimer m_nonholonomic_astar_time;
     AvgTimer m_plain_astar_time;
+    std::optional<SearchProfile> m_search_profile;
 };

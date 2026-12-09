@@ -496,6 +496,38 @@ namespace {
         check_flat_pillar(grid, camera, tall);
     }
 
+    void check_terrain_inflation() {
+        auto desc = terrain_test::test_grid_desc();
+        desc.terrain_footprint_inflation = true;
+        desc.inflation_size = 2;
+        desc.car_height_voxels = 6;
+        VoxelGridFixture fixture(desc);
+        auto& grid = fixture.grid();
+        Camera camera({0, 4, 0});
+
+        constexpr std::array pillars{terrain::Pillar{-1, -1, 3}};
+        grid.update_flat_terrain(fixture.window(), camera, pillars);
+
+        const auto floor = grid.read_chunk({0, -1, 0});
+        const auto air = grid.read_chunk({0, 0, 0});
+        require(floor.voxel(2, chunk_side - 1, 1).is_solid(), "Expected solid floor under open air");
+        require(!air.voxel(2, 0, 1).is_inflated(), "Floor or out-of-range wall inflated open air");
+
+        const auto& diagonal = air.voxel(1, 0, 1);
+        require(!diagonal.is_solid(), "Wall inflation created solid geometry across chunk seams");
+        require(diagonal.is_inflated(), "Wall inflation missed a diagonal across both chunk seams");
+        require(!diagonal.exceeds_curvature_limit(), "Inflation changed the curvature of open air");
+        require(!air.voxel(1, 3, 1).is_inflated(), "Wall inflation propagated above its source");
+
+        grid.update_flat_terrain(fixture.window(), camera, {});
+        const auto cleared = grid.read_chunk({0, 0, 0});
+        require(!cleared.voxel(1, 0, 1).is_inflated(), "Removing the wall left its inflation behind");
+        require(
+            !cleared.voxel(1, 0, 1).exceeds_curvature_limit(),
+            "Removing the wall left its impassable flag behind"
+        );
+    }
+
     void check_terrain_view_preserves_residency() {
         VoxelGridFixture fixture(terrain_test::test_grid_desc(), terrain_test::host_memory);
         auto& grid = fixture.grid();
@@ -626,6 +658,249 @@ namespace {
     using TestClock = std::chrono::steady_clock;
     using namespace std::chrono_literals;
 
+    void require_matching_chunk(const VoxelGridChunk& batched, const VoxelGridChunk& single) {
+        require(batched.chunk_size() == single.chunk_size(), "Batched chunk dimensions differ");
+        require(batched.voxel_count() == single.voxel_count(), "Batched voxel count differs");
+        for (std::size_t voxel = 0; voxel < single.voxel_count(); ++voxel) {
+            const auto& expected = single.voxels()[voxel];
+            const auto& actual = batched.voxels()[voxel];
+            require(
+                actual.type_flags == expected.type_flags && actual.color == expected.color,
+                "Batched chunk content differs from a single read"
+            );
+        }
+    }
+
+    void check_chunk_readbacks() {
+        VoxelGridFixture fixture(terrain_test::test_grid_desc());
+        auto& grid = fixture.grid();
+        Camera camera({0, 4, 0});
+        constexpr std::array pillars{terrain::Pillar{-1, 0, 3}, terrain::Pillar{6, 3, 2}};
+        grid.update_flat_terrain(fixture.window(), camera, pillars);
+        const std::array positions{
+            glm::ivec3{-1, 0, 0},
+            glm::ivec3{12, 0, 0},
+            glm::ivec3{0, 0, 0}
+        };
+
+        double wait_ms = -1.0;
+        const auto raw = grid.read_chunks(positions, &wait_ms);
+        require(wait_ms >= 0.0, "The raw batch did not record its wait");
+        const auto guide = grid.read_and_inflate_chunks(positions, 1, 1);
+        const auto body = grid.read_and_inflate_chunks(positions, 3);
+        require(
+            raw.size() == positions.size() && guide.size() == positions.size() &&
+                body.size() == positions.size(),
+            "A batch did not return one chunk per input"
+        );
+        for (std::size_t i = 0; i < positions.size(); ++i) {
+            require_matching_chunk(raw[i], grid.read_chunk(positions[i]));
+            require_matching_chunk(guide[i], grid.read_and_inflate_chunk(positions[i], 1, 1));
+            require_matching_chunk(body[i], grid.read_and_inflate_chunk(positions[i], 3));
+        }
+
+        const auto last_x = static_cast<uint32_t>(terrain_test::test_chunk_side - 1);
+        require(raw[0].voxel(last_x, 0, 0).is_solid(), "Negative chunk lost its pillar");
+        require(!raw[1].voxel(0, 0, 0).is_solid(), "Missing chunk is not empty");
+        require(raw[2].voxel(6, 1, 3).is_solid(), "Origin chunk lost its other pillar");
+        require(
+            guide[2].voxel(0, 0, 0).is_solid() && !body[2].voxel(0, 0, 0).is_solid(),
+            "The guide and body masks disagree at the horizontal boundary"
+        );
+
+        require(
+            grid.read_chunks({}, &wait_ms).empty() && wait_ms == 0.0,
+            "An empty batch reported work"
+        );
+    }
+
+    void check_preloaded_occupancy() {
+        VoxelGridFixture fixture(terrain_test::test_grid_desc(), terrain_test::host_memory);
+        auto& engine = fixture.engine();
+        auto& grid = fixture.grid();
+        Camera camera({0, 4, 0});
+        constexpr std::array pillars{terrain::Pillar{0, 0, 2}};
+        grid.update_flat_terrain(fixture.window(), camera, pillars);
+        OccupancyGrid3D occupancy(
+            engine.physical_device(), engine.device(), grid, fixture.compute()
+        );
+
+        constexpr glm::ivec3 pillar{0, 0, 0};
+        constexpr glm::ivec3 unloaded_chunk{12, 0, 0};
+        const auto empty_voxel = unloaded_chunk * glm::ivec3(grid.params().chunk_size);
+        constexpr std::array chunk_positions{glm::ivec3{0}, unloaded_chunk};
+        require(occupancy.is_solid(pillar), "The live cache should see the pillar");
+        require(occupancy.chunk_readbacks().raw.submissions == 1, "Expected a live readback");
+
+        occupancy.preload_chunks(chunk_positions);
+        for (int search = 0; search < 2; ++search) {
+            occupancy.begin_search();
+            require(occupancy.is_solid(pillar), "A search lost its preloaded pillar");
+            require(!occupancy.is_solid(empty_voxel), "A preloaded empty chunk became solid");
+            const auto reads = occupancy.chunk_readbacks();
+            require(
+                reads.raw.submissions == 0 && reads.guide.submissions == 0 &&
+                    reads.body.submissions == 0 && occupancy.solid_check_count() == 0,
+                "A search used readbacks or per-voxel timing with the prepared map"
+            );
+        }
+
+        bool rejected_missing_chunk = false;
+        try {
+            occupancy.is_solid({-1, 0, 0});
+        } catch (const std::runtime_error&) {
+            rejected_missing_chunk = true;
+        }
+        require(
+            rejected_missing_chunk && occupancy.chunk_readbacks().raw.submissions == 0,
+            "An unprepared chunk was read back"
+        );
+
+        struct MapEdit {
+            glm::uvec4 header;
+            VoxelWriteGPU voxel;
+        };
+        const MapEdit edit{
+            {1, 0, 0, 0},
+            {
+                {1, 0, 0, 0},
+                VoxelDataGPU(1, VOXEL_VISABILITY_FLAG_BIT, 0xFFFFFFFFu),
+                OVERWRITE_BIT,
+                0
+            }
+        };
+        grid.local_voxel_write_list().upload_scalar(edit);
+        grid.update(fixture.window(), camera);
+
+        bool rejected_stale_snapshot = false;
+        try {
+            occupancy.begin_search();
+        } catch (const std::runtime_error&) {
+            rejected_stale_snapshot = true;
+        }
+        require(rejected_stale_snapshot, "A new search accepted stale preloaded data");
+
+        grid.update_flat_terrain(fixture.window(), camera, {});
+        occupancy.preload_chunks(chunk_positions);
+        occupancy.begin_search();
+        require(!occupancy.is_solid(pillar), "The new snapshot retained the previous scene");
+        require(occupancy.chunk_readbacks().raw.submissions == 0, "The new snapshot was not reused");
+
+        occupancy.clear_cache();
+        require(!occupancy.is_solid(pillar), "The live cache restored an old snapshot");
+        require(occupancy.chunk_readbacks().raw.submissions == 1, "Live readbacks did not resume");
+    }
+
+    void check_guide_clearance() {
+        VoxelGridFixture fixture(terrain_test::test_grid_desc());
+        auto& engine = fixture.engine();
+        auto& grid = fixture.grid();
+        Camera camera({0, 4, 0});
+        constexpr std::array pillars{terrain::Pillar{0, 0, 4}};
+        grid.update_flat_terrain(fixture.window(), camera, pillars);
+        OccupancyGrid3D occupancy(
+            engine.physical_device(), engine.device(), grid, fixture.compute()
+        );
+        const glm::ivec3 diagonal_across_chunks{-1, 0, -1};
+        require(
+            occupancy.is_guide_voxel_blocked(diagonal_across_chunks, 1),
+            "The GPU guide mask lost the pillar across diagonal chunk boundaries"
+        );
+        require(
+            !occupancy.is_solid(diagonal_across_chunks) &&
+                !occupancy.is_body_column_blocked(diagonal_across_chunks, 3) &&
+                !occupancy.is_guide_voxel_blocked(diagonal_across_chunks, 0) &&
+                !occupancy.is_guide_voxel_blocked({-1, 4, -1}, 1),
+            "The guide mask changed the ordinary map or body checks, or inflated past the wall"
+        );
+        AStar astar(occupancy, {
+            .allow_diagonal_moves = true,
+            .allow_flying_over_precepices = false
+        });
+        const auto plain = astar.find_path({-5, 0, 0}, {5, 0, 0});
+        const auto wider = astar.find_path({-5, 0, 0}, {5, 0, 0}, 1);
+        require(!plain.path.empty() && !wider.path.empty(), "Expected paths around the pillar");
+        for (const auto& cell : wider.path) {
+            require(
+                std::abs(cell.x) > 1 || std::abs(cell.z) > 1,
+                "The grid route passed inside the pillar's guide clearance"
+            );
+        }
+
+        VulkanSubmitContext submit(engine.device(), engine.graphics_queue());
+        UnimpendedPathFinder guide(
+            engine.physical_device(), engine.device(), submit, fixture.compute(), grid, 8, 8
+        );
+        const std::vector<glm::ivec4> detour{
+            {-4, 0, 1, 0}, {-2, 0, 2, 0}, {2, 0, 2, 0}, {4, 0, 1, 0}
+        };
+        require(
+            guide.find_unimpended_path(submit, detour, 1, 1).size() == 2,
+            "The original direct shortcut should pass a cell away from the pillar"
+        );
+        const auto padded = guide.find_unimpended_path(submit, detour, 1, 1, false, true, 0, 1);
+        require(padded.size() == detour.size(), "A GPU shortcut cut back toward the pillar");
+
+        require(
+            astar.find_path({-1, 0, 1}, {5, 0, 1}, 1).path.empty() &&
+                !astar.find_path({-1, 0, 1}, {5, 0, 1}).path.empty(),
+            "A marker near a pillar should remain reachable without the preferred clearance"
+        );
+    }
+
+    void check_reference_around_sealed_goal() {
+        auto desc = terrain_test::test_grid_desc();
+        desc.voxel_size = glm::vec3(planner_test_scene::voxel_size);
+        desc.count_active_chunks = 512;
+        desc.allocation_retry_list_size = desc.count_active_chunks;
+        VoxelGridFixture fixture(desc);
+        auto& engine = fixture.engine();
+        auto& grid = fixture.grid();
+        Camera camera({0, 4, 0});
+        const auto scene = planner_test_scene::make(planner_test_scene::Preset::sealed_goal);
+        grid.update_flat_terrain(fixture.window(), camera, scene.pillars);
+        VulkanSubmitContext submit(engine.device(), engine.graphics_queue());
+        OccupancyGrid3D occupancy(
+            engine.physical_device(), engine.device(), grid, fixture.compute()
+        );
+        UnimpendedPathFinder guide(
+            engine.physical_device(), engine.device(), submit, fixture.compute(), grid, 64, 128
+        );
+        const VehicleGeometry vehicle{.size = {2.0f, 2.75f, 6.6f}, .rear_axle_from_rear = 1.32f};
+        Footprint footprint(occupancy, vehicle, 5, 0, 0);
+        NonholonomicAStar::NonholonomicAStarDesc planner_desc;
+        planner_desc.allow_flying_over_precipices = false;
+        planner_desc.reference_clearance_m = vehicle.size.x * 0.5f;
+        NonholonomicAStar planner(occupancy, planner_desc, guide, footprint);
+        planner.initialize(
+            submit,
+            {.pos = {1.75f, 0, 9.75f}, .theta = 2.84f},
+            {.pos = {-0.25f, 0, -7.75f}, .theta = -2.94f}
+        );
+
+        const auto& state = planner.state();
+        require(!state.plain_astar_path.path.empty(), "Expected an exterior grid route");
+        require(state.unimpended_astar_positions.size() >= 3, "The guide must go around the wall");
+        for (const auto& cell : state.plain_astar_path.path) {
+            for (const auto& pillar : scene.pillars) {
+                require(
+                    std::abs(cell.x - pillar.x) > 2 || std::abs(cell.z - pillar.z) > 2,
+                    "The exterior route passed inside the two-voxel guide clearance"
+                );
+            }
+        }
+
+        planner.initialize(
+            submit,
+            {.pos = {1.75f, 0, 5.25f}, .theta = 2.84f},
+            {.pos = {-0.25f, 0, -7.75f}, .theta = -2.94f}
+        );
+        require(
+            !planner.state().unimpended_astar_positions.empty(),
+            "The reference should fall back when a marker is beside the wall"
+        );
+    }
+
     void check_next_expansion(NonholonomicAStar& planner) {
         auto& state = planner.state();
         const auto size = state.motion_trace.segments.size();
@@ -719,6 +994,74 @@ namespace {
         grid.update(fixture.window(), camera);
         require(!occupancy.is_body_column_blocked(below, 1), "The lower cell should stay empty");
         require(occupancy.is_body_column_blocked(below, 2), "Body inflation must cross the Y seam");
+    }
+
+    void check_vehicle_bounds_on_step() {
+        VoxelGridFixture fixture(terrain_test::test_grid_desc(), terrain_test::host_memory);
+        auto& engine = fixture.engine();
+        auto& grid = fixture.grid();
+        Camera camera({0, 4, 0});
+        grid.update_flat_terrain(fixture.window(), camera, {});
+        OccupancyGrid3D occupancy(
+            engine.physical_device(), engine.device(), grid, fixture.compute()
+        );
+
+        constexpr unsigned visible = VOXEL_VISABILITY_FLAG_BIT;
+        const VoxelDataGPU solid(1, visible, 0xFFFFFFFFu);
+        struct PlatformWrites {
+            glm::uvec4 header;
+            std::array<VoxelWriteGPU, 30> cells;
+        };
+        PlatformWrites platform{{30, 0, 0, 0}, {}};
+        std::size_t index = 0;
+        for (int x = 0; x < 6; ++x) {
+            for (int z = -2; z <= 2; ++z) {
+                platform.cells[index++] = {{x, 0, z, 0}, solid, OVERWRITE_BIT, 0};
+            }
+        }
+        grid.local_voxel_write_list().upload_scalar(platform);
+        grid.update(fixture.window(), camera);
+
+        const VehicleGeometry vehicle{.size = {2.0f, 2.75f, 4.0f}, .rear_axle_from_rear = 1.0f};
+        Footprint centerline(occupancy, vehicle, 5, 0, 0);
+        Footprint body(
+            occupancy, vehicle, 5, 0, 0, Footprint::CollisionMode::terrain_vehicle_bounds
+        );
+        const NonholonomicPos departure{.pos = {-2.25f, 0, 0.25f}};
+        const std::vector<NonholonomicPos> motion{
+            {.pos = {-1.25f, 0, 0.25f}},
+            {.pos = {-0.25f, 0, 0.25f}},
+            {.pos = {0.25f, 0, 0.25f}},
+            {.pos = {1.25f, 0, 0.25f}}
+        };
+        const auto grounded = centerline.evaluate_path(motion, 1, 1, 2, false);
+        require(grounded.is_passible, "The low platform should be traversable ground");
+        const auto climbed = body.evaluate_path(motion, 1, 1, 2, false, false, &departure);
+        require(
+            climbed.is_passible && climbed.path.back().pos.y == 1.0f,
+            "The swept body should traverse a standable step"
+        );
+
+        struct ObstacleWrite {
+            glm::uvec4 header;
+            VoxelWriteGPU cell;
+        };
+        const ObstacleWrite overhead{{1, 0, 0, 0}, {{0, 3, 1, 0}, solid, OVERWRITE_BIT, 0}};
+        grid.local_voxel_write_list().upload_scalar(overhead);
+        grid.update(fixture.window(), camera);
+        occupancy.clear_cache();
+        require(
+            centerline.evaluate_path(motion, 1, 1, 2, false).is_passible,
+            "The overhead obstacle should leave the centerline clear"
+        );
+        require(
+            !body.is_passible(motion.front(), 1, 1, 2, false),
+            "The raised body must check for obstacles above the original roof"
+        );
+        require(
+            !body.evaluate_path(motion, 1, 1, 2, false, false, &departure).is_passible,
+            "Traversable ground should not hide an overhead body collision"
+        );
     }
 
     void check_rejected_motion_prefix() {
@@ -1268,7 +1611,7 @@ namespace {
     void check_flat_planner_presets() {
         using GoalAcceptance = planner_benchmark::PresetRunner::GoalAcceptance;
         planner_benchmark::PresetRunner runner(
-            GoalAcceptance::exact, Footprint::CollisionMode::centerline
+            GoalAcceptance::exact, Footprint::CollisionMode::centerline, false
         );
         std::string failures;
         for (const auto& group : planner_test_scene::groups()) {
@@ -1330,11 +1673,104 @@ namespace {
         );
     }
 
+    void check_forward_preference() {
+        using planner_test_scene::Preset;
+        planner_benchmark::PresetRunner runner(
+            planner_benchmark::PresetRunner::GoalAcceptance::tolerance,
+            Footprint::CollisionMode::inflated_map
+        );
+        constexpr std::array presets{
+            Preset::right_angle_standard,
+            Preset::garage_reverse,
+            Preset::parallel_parking,
+            Preset::three_point_turn
+        };
+        for (const auto preset : presets) {
+            const auto scene = planner_test_scene::make(preset);
+            const auto& choice = planner_test_scene::choice(preset);
+            const bool corner = preset == Preset::right_angle_standard;
+            runner.load(scene);
+            const auto result = runner.plan(
+                scene.start,
+                scene.goal,
+                ReferencePathMode::unimpended,
+                corner ? GoalConnectionMode::near_goal_only : GoalConnectionMode::normal,
+                MotionDirectionPolicy::prefer_forward
+            );
+            require_preset(result.termination == SearchTermination::found, "No route", choice.name);
+
+            std::vector<planner_benchmark::PathPoint> path;
+            for (const auto& point : result.nonholonomic_astar_path) {
+                path.push_back({{{point.pos.x, point.pos.z}, point.theta}, int(point.dir)});
+            }
+            const auto metrics = planner_benchmark::measure_path(
+                path,
+                {scene.start.position, scene.start.heading},
+                {scene.goal.position, scene.goal.heading},
+                runner.vehicle(),
+                scene.pillars,
+                planner_test_scene::voxel_size
+            );
+            constexpr NonholonomicAStar::NonholonomicAStarParams search;
+            require_preset(
+                metrics.collision_free && metrics.starts_at_requested_pose &&
+                    metrics.goal_position_error_m <= search.max_goal_position_error &&
+                    metrics.goal_heading_error_rad <= search.max_goal_heading_error_radians,
+                "Route failed independent validation",
+                choice.name
+            );
+            if (corner) {
+                require_preset(
+                    metrics.reverse_length_m == 0.0,
+                    "Forward turn used reverse",
+                    choice.name
+                );
+            } else if (preset == Preset::three_point_turn) {
+                const auto unrestricted = runner.plan(scene.start, scene.goal);
+                require_preset(
+                    unrestricted.termination == SearchTermination::found &&
+                        unrestricted.expanded_states == 0 &&
+                        measure_motion(unrestricted.nonholonomic_astar_path).switches > 0,
+                    "Expected a mixed-gear shot from the start in unrestricted search",
+                    choice.name
+                );
+                require_preset(
+                    result.expanded_states > 0 && metrics.gear_changes > 0,
+                    "Expected forward search before accepting the mixed-gear maneuver",
+                    choice.name
+                );
+            } else {
+                require_preset(
+                    result.expanded_states == 0 &&
+                        metrics.reverse_length_m > 0.0 &&
+                        metrics.gear_changes == 0,
+                    "Expected a reverse-only shot from the start",
+                    choice.name
+                );
+            }
+
+            if (preset == Preset::garage_reverse) {
+                const auto near_goal_only = runner.plan(
+                    scene.start,
+                    scene.goal,
+                    ReferencePathMode::unimpended,
+                    GoalConnectionMode::near_goal_only,
+                    MotionDirectionPolicy::prefer_forward
+                );
+                require_preset(
+                    near_goal_only.expanded_states > 0,
+                    "Disabling early shots should defer the direct reverse connection",
+                    choice.name
+                );
+            }
+        }
+    }
+
     void check_guide_comparison_corner() {
         using planner_test_scene::Preset;
         using GoalAcceptance = planner_benchmark::PresetRunner::GoalAcceptance;
         planner_benchmark::PresetRunner runner(
-            GoalAcceptance::tolerance, Footprint::CollisionMode::centerline
+            GoalAcceptance::tolerance, Footprint::CollisionMode::centerline, false
         );
         const auto scene = planner_test_scene::make(Preset::guide_corner);
         const auto& choice = planner_test_scene::choice(Preset::guide_corner);
@@ -1376,23 +1812,49 @@ namespace {
 
 int main(int argc, char** argv) {
     try {
+        if (argc == 2 && std::string_view(argv[1]) == "--chunk-readbacks") {
+            check_chunk_readbacks();
+            check_preloaded_occupancy();
+            return 0;
+        }
+        if (argc == 2 && std::string_view(argv[1]) == "--terrain-inflation") {
+            check_terrain_inflation();
+            return 0;
+        }
         if (argc == 2 && std::string_view(argv[1]) == "--vehicle-bounds") {
             check_vehicle_bounds();
+            check_vehicle_bounds_on_step();
+            return 0;
+        }
+        if (argc == 2 && std::string_view(argv[1]) == "--guide-clearance") {
+            check_guide_clearance();
+            check_reference_around_sealed_goal();
+            return 0;
+        }
+        if (argc == 2 && std::string_view(argv[1]) == "--prefer-forward") {
+            check_forward_preference();
             return 0;
         }
         check_streaming();
         check_world_space_radius();
         check_flat_terrain();
+        check_terrain_inflation();
+        check_chunk_readbacks();
+        check_preloaded_occupancy();
         check_surface_at_upper_boundary();
         check_terrain_view_preserves_residency();
         check_slope_obstacles();
         check_gpu_guide_rejects_blocked_ascent();
+        check_guide_clearance();
+        check_reference_around_sealed_goal();
         check_vehicle_bounds();
+        check_vehicle_bounds_on_step();
         check_rejected_motion_prefix();
         check_expansion_trace();
         check_terrain_path_planning();
         check_flat_planner_presets();
         check_near_goal_connection_policy();
+        check_forward_preference();
         check_guide_comparison_corner();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

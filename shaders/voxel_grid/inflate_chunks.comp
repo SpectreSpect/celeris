@@ -25,6 +25,9 @@ layout(push_constant) uniform InflateChunksPushConstants {
     uint u_positive_y_inflation_size;
     uint u_negative_z_inflation_size;
     uint u_positive_z_inflation_size;
+    uint terrain_footprint_height;
+    uint terrain_footprint_radius;
+    int max_source_y;
 };
 
 // ----- include -----
@@ -33,6 +36,58 @@ layout(push_constant) uniform InflateChunksPushConstants {
 
 shared uint shared_target_chunk_id;
 shared ivec3 shared_target_chunk_pos;
+shared uint terrain_source_chunks[18];
+
+void find_terrain_source_chunks() {
+    uint lane = gl_LocalInvocationIndex;
+    if (lane < 18u) {
+        ivec3 offset = ivec3(int(lane % 3u) - 1, int(lane / 9u), int(lane / 3u % 3u) - 1);
+        uvec2 key = pack_key_uvec2(shared_target_chunk_pos + offset, u_pack_offset, u_pack_bits);
+        uint slot = chunk_hash_table_lookup_hash_table_slot_id(key, true);
+        terrain_source_chunks[lane] = slot == INVALID_ID
+            ? INVALID_ID : chunk_hash_table_slots[slot].value;
+    }
+    barrier();
+}
+
+bool terrain_source_is_solid(ivec3 position) {
+    ivec3 chunk_offset = floor_div(position, u_chunk_dim.xyz);
+    uint chunk_index = uint(chunk_offset.x + 1 + (chunk_offset.z + 1) * 3 + chunk_offset.y * 9);
+    uint chunk_id = terrain_source_chunks[chunk_index];
+    if (chunk_id == INVALID_ID) return false;
+
+    ivec3 local = position - chunk_offset * u_chunk_dim.xyz;
+    uint voxel_id = chunk_id * u_voxels_per_chunk + voxel_index(local);
+    uint type_flags = atomicOr(voxels[voxel_id].type_flags, 0u);
+    return (read_voxel_flags(type_flags) & VOXEL_VISABILITY_FLAG_BIT) != 0u;
+}
+
+bool terrain_footprint_intersects(ivec3 local, int world_y) {
+    int radius = int(terrain_footprint_radius);
+    for (int y = 0; y < int(terrain_footprint_height) && world_y + y <= max_source_y; ++y) {
+        for (int z = -radius; z <= radius; ++z) {
+            for (int x = -radius; x <= radius; ++x) {
+                if (terrain_source_is_solid(local + ivec3(x, y, z))) return true;
+            }
+        }
+    }
+    return false;
+}
+
+void inflate_terrain_footprint(uint voxel_id, int chunk_bottom_y) {
+    uint target = shared_target_chunk_id * u_voxels_per_chunk + voxel_id;
+    uint type_flags = atomicOr(voxels[target].type_flags, 0u);
+    if ((read_voxel_flags(type_flags) & VOXEL_VISABILITY_FLAG_BIT) != 0u) return;
+
+    ivec3 local = local_voxel_pos_from_index(voxel_id);
+    bool blocked = terrain_footprint_intersects(local, chunk_bottom_y + local.y);
+    uint mask = VOXEL_INFLATED_BIT << VOXEL_TYPE_BITS;
+    if (blocked && (type_flags & mask) == 0u) {
+        atomicOr(voxels[target].type_flags, mask);
+    } else if (!blocked && (type_flags & mask) != 0u) {
+        atomicAnd(voxels[target].type_flags, ~mask);
+    }
+}
 
 uint inflation_flags_from_neighbor(uint target_chunk_id, ivec3 target_chunk_pos, ivec3 target_local_pos, ivec3 offset)
 {
@@ -109,6 +164,17 @@ void main()
     }
 
     barrier();
+
+    if (terrain_footprint_height > 0u) {
+        int chunk_bottom_y = shared_target_chunk_pos.y * u_chunk_dim.y;
+        if (chunk_bottom_y <= max_source_y) {
+            find_terrain_source_chunks();
+        }
+        if (voxel_id < u_voxels_per_chunk) {
+            inflate_terrain_footprint(voxel_id, chunk_bottom_y);
+        }
+        return;
+    }
 
     if (voxel_id >= u_voxels_per_chunk) return;
 
