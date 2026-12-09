@@ -8,8 +8,8 @@
 #include <glm/glm.hpp>
 
 #include "path_planner.h"
+#include "planar_occupancy_grid.h"
 #include "planner_test_scene.h"
-#include "smac_runner.h"
 #include "terrain_planner.h"
 #include "terrain_route_overlay.h"
 #include "../voxel_grid_vulkan/terrain/perlin_terrain.h"
@@ -130,9 +130,23 @@ private:
 
     void clear_voxnav_result(const char* status);
 
-    bool start_smac(const Camera& camera, const NonholonomicPos& start, const NonholonomicPos& goal);
+    static DisplayedRoute plan_on_projection(
+        TerrainPlanner planner,
+        VehicleGeometry vehicle,
+        std::vector<terrain::Pillar> pillars,
+        planning::PlanarGridView view,
+        planning::Pose start,
+        planning::Pose goal,
+        ReferencePathMode reference_mode,
+        GoalConnectionMode goal_connection_mode,
+        MotionDirectionPolicy direction_policy);
 
-    void poll_smac();
+    bool start_planar_search(
+        const Camera& camera,
+        const NonholonomicPos& start,
+        const NonholonomicPos& goal);
+
+    void poll_planar();
 
     void show_result(const PathPlanner::PathPlannerResult& result, glm::dvec2 origin);
 
@@ -159,9 +173,9 @@ private:
     MotionDirectionPolicy m_motion_direction_policy = MotionDirectionPolicy::allow_reverse;
     TerrainPlanner m_selected_planner = TerrainPlanner::voxnav;
     std::optional<ActiveSearch> m_active_search;
-    std::future<planning::SmacResult> m_smac_search;
-    glm::dvec2 m_smac_origin{0.0};
+    std::future<DisplayedRoute> m_planar_search;
     std::optional<DisplayedRoute> m_voxnav_result;
+    std::optional<DisplayedRoute> m_voxnav_2d_result;
     std::optional<DisplayedRoute> m_smac_result;
     std::string m_status = "Set a start and a goal to build a route.";
 };

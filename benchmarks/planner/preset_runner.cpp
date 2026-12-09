@@ -73,6 +73,12 @@ namespace planner_benchmark {
         }
     }
 
+    VehicleGeometry load_preset_vehicle() {
+        return load_vehicle_geometry(
+            path_utils::executable_dir() / "configs/vehicles/gazelle_next_sim.yaml"
+        );
+    }
+
     PresetRunner::Worker::Worker(
         terrain_test::VoxelGridFixture& fixture,
         const VehicleGeometry& vehicle,
@@ -117,9 +123,7 @@ namespace planner_benchmark {
         bool use_reference_clearance,
         bool batch_chunk_reads,
         bool profile_nonholonomic)
-        :   m_vehicle(load_vehicle_geometry(
-                path_utils::executable_dir() / "configs/vehicles/gazelle_next_sim.yaml"
-            )),
+        :   m_vehicle(load_preset_vehicle()),
             m_fixture(preset_grid_desc(m_vehicle, collision_mode)),
             m_worker(
                 m_fixture,

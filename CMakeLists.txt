@@ -148,7 +148,6 @@ target_sources(${runtime_target} PRIVATE
   a_star/occupancy_grid_3d.cpp
   a_star/a_star.cpp
   a_star/nonholonomic_a_star.cpp
-  a_star/reeds_shepp.cpp
   a_star/footprint/footprint.cpp
   a_star/footprint/footprint_visualizer.cpp
   autopilot/spherical_pose_marker.cpp
@@ -392,6 +391,15 @@ if(WIN32)
   set_target_properties(app PROPERTIES WIN32_EXECUTABLE OFF)
 endif()
 
+add_library(celeris_planar STATIC
+  a_star/reeds_shepp.cpp
+  a_star/voxnav_2d.cpp
+  autopilot/planar_occupancy_grid.cpp
+)
+target_compile_features(celeris_planar PUBLIC cxx_std_20)
+target_link_libraries(celeris_planar PUBLIC glm::glm)
+target_link_libraries(celeris_runtime PUBLIC celeris_planar)
+
 add_library(planner_path_metrics STATIC benchmarks/planner/path_metrics.cpp)
 target_compile_features(planner_path_metrics PUBLIC cxx_std_20)
 target_link_libraries(planner_path_metrics PUBLIC glm::glm)
@@ -424,7 +432,7 @@ if(CELERIS_BUILD_SMAC_BENCHMARK)
 
   add_library(celeris_smac STATIC autopilot/smac_runner.cpp)
   target_compile_features(celeris_smac PUBLIC cxx_std_20)
-  target_link_libraries(celeris_smac PUBLIC glm::glm)
+  target_link_libraries(celeris_smac PUBLIC celeris_planar)
   target_compile_definitions(planner_benchmark PRIVATE
     CELERIS_HAS_SMAC=1
     CELERIS_SMAC_VERSION="${nav2_smac_planner_VERSION}"
@@ -472,6 +480,11 @@ if(BUILD_TESTING)
   target_link_libraries(planner_path_metrics_test PRIVATE planner_path_metrics)
   target_include_directories(planner_path_metrics_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   add_test(NAME planner_path_metrics COMMAND planner_path_metrics_test)
+
+  add_executable(voxnav_2d_test tests/terrain/voxnav_2d_test.cpp)
+  target_link_libraries(voxnav_2d_test PRIVATE celeris_planar planner_path_metrics)
+  target_include_directories(voxnav_2d_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  add_test(NAME voxnav_2d COMMAND voxnav_2d_test)
 endif()
 
 if(BUILD_TESTING AND CELERIS_BUILD_GPU_TESTS)

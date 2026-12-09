@@ -23,6 +23,7 @@
 #include "motion_direction_policy.h"
 #include "motion_trace.h"
 #include "reference_path_mode.h"
+#include "search_termination.h"
 #include "state_key_mode.h"
 #include "../math_utils.h"
 #include "a_star.h"
@@ -33,17 +34,6 @@
 class VoxelGrid;
 class VulkanSubmitContext;
 class UnimpendedPathFinder;
-
-enum class SearchTermination {
-    not_finished,
-    found,
-    frontier_exhausted,
-    expansion_limit,
-    invalid_endpoints, // Could not ground the requested start or goal in exact-goal mode.
-    no_reference, // Plain A* returned no guide and the selected mode requires one.
-    error,
-    cancelled
-};
 
 class NonholonomicAStar {
 public:

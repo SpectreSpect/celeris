@@ -1,5 +1,7 @@
 #include "reeds_shepp.h"
 
+#include <limits>
+
 
 namespace {
     constexpr float PI     = 3.14159265358979323846f;
@@ -9,6 +11,39 @@ namespace {
     static inline float clamp1(float x) {
         return std::max(-1.0f, std::min(1.0f, x));
     }
+
+    using ReedsSheppFamily = std::vector<NonholonomicPathElement>(*)(float, float, float);
+
+    constexpr std::array<ReedsSheppFamily, 12> reeds_shepp_families{
+        &ReedsShepp::path1, &ReedsShepp::path2, &ReedsShepp::path3, &ReedsShepp::path4,
+        &ReedsShepp::path5, &ReedsShepp::path6, &ReedsShepp::path7, &ReedsShepp::path8,
+        &ReedsShepp::path9, &ReedsShepp::path10, &ReedsShepp::path11, &ReedsShepp::path12
+    };
+
+    NonholonomicPos reeds_shepp_frame(
+        NonholonomicPos start,
+        NonholonomicPos end,
+        float radius)
+    {
+        start.pos.z = -start.pos.z;
+        start.theta = ReedsShepp::wrap_pi(-start.theta);
+        end.pos.z = -end.pos.z;
+        end.theta = ReedsShepp::wrap_pi(-end.theta);
+        auto local = ReedsShepp::change_of_basis_r(start, end, radius);
+        local.theta = ReedsShepp::wrap_pi(local.theta);
+        return local;
+    }
+
+    void update_shortest_length(
+        std::vector<NonholonomicPathElement> candidate,
+        float& shortest)
+    {
+        ReedsShepp::remove_zero_segments(candidate);
+        if (!candidate.empty()) {
+            shortest = std::min(shortest, ReedsShepp::get_length(candidate));
+        }
+    }
+
 }
 
 
@@ -168,31 +203,15 @@ float ReedsShepp::get_length(std::vector<NonholonomicPathElement>& path) {
 }
 
 std::vector<std::vector<NonholonomicPathElement>> ReedsShepp::get_all_paths(NonholonomicPos start, NonholonomicPos end, float min_radius) {
-    start.pos.z = -start.pos.z;
-    start.theta = wrap_pi(-start.theta);
-
-    end.pos.z = -end.pos.z;
-    end.theta = wrap_pi(-end.theta);
-
-    
-    using PathFn = std::vector<NonholonomicPathElement>(*)(float, float, float);
-
-    static constexpr std::array<PathFn, 12> path_fns = {
-        &ReedsShepp::path1,  &ReedsShepp::path2,  &ReedsShepp::path3,  &ReedsShepp::path4,
-        &ReedsShepp::path5,  &ReedsShepp::path6,  &ReedsShepp::path7,  &ReedsShepp::path8,
-        &ReedsShepp::path9,  &ReedsShepp::path10, &ReedsShepp::path11, &ReedsShepp::path12
-    };
-
     std::vector<std::vector<NonholonomicPathElement>> paths;
-    paths.reserve(path_fns.size() * 4);
+    paths.reserve(reeds_shepp_families.size() * 4);
 
-    NonholonomicPos local = change_of_basis_r(const_cast<NonholonomicPos&>(start), const_cast<NonholonomicPos&>(end), min_radius);
+    const auto local = reeds_shepp_frame(start, end, min_radius);
+    const float x = local.pos.x;
+    const float y = local.pos.z;
+    const float phi = local.theta;
 
-    float x = local.pos.x;
-    float y = local.pos.z;
-    float phi = wrap_pi(local.theta);
-
-    for (auto fn : path_fns) {
+    for (auto fn : reeds_shepp_families) {
         {
             auto p = fn(x, y, phi);
             remove_zero_segments(p);
@@ -247,6 +266,28 @@ std::vector<NonholonomicPathElement> ReedsShepp::get_optimal_path(NonholonomicPo
     }
 
     return paths[min_id];
+}
+
+float ReedsShepp::get_optimal_length(
+    NonholonomicPos start,
+    NonholonomicPos end,
+    float min_radius)
+{
+    const auto local = reeds_shepp_frame(start, end, min_radius);
+    const auto x = local.pos.x;
+    const auto y = local.pos.z;
+    const auto phi = local.theta;
+    const auto negative_phi = wrap_pi(-phi);
+    const auto infinity = std::numeric_limits<float>::infinity();
+    auto shortest = infinity;
+    for (const auto family : reeds_shepp_families) {
+        // Reflection and gear reversal change the controls, preserving all segment lengths.
+        update_shortest_length(family(x, y, phi), shortest);
+        update_shortest_length(family(-x, y, negative_phi), shortest);
+        update_shortest_length(family(x, -y, negative_phi), shortest);
+        update_shortest_length(family(-x, -y, phi), shortest);
+    }
+    return shortest == infinity ? 0.0f : shortest;
 }
 
 std::vector<NonholonomicPos> ReedsShepp::get_optimal_path_discretized(

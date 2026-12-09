@@ -8,6 +8,9 @@
 #include "tests/terrain/voxel_grid_fixture.h"
 
 namespace planner_benchmark {
+    [[nodiscard]]
+    VehicleGeometry load_preset_vehicle();
+
     /*
         A single caller loads one flat scene, then submits requests against its frozen
         grid. The fixture uses a hidden Vulkan window. Generation happens in load(),

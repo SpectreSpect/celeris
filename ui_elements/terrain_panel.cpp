@@ -112,9 +112,23 @@ namespace {
             ImGui::TextColored({0.65f, 1.0f, 0.22f, 1.0f}, "Lime  Raw A*");
             ImGui::SetItemTooltip("The route from the grid search before shortening.");
             ImGui::SameLine();
+        }
+        if (planner != TerrainPlanner::smac) {
             ImGui::TextColored({0.20f, 1.0f, 0.94f, 1.0f}, "Cyan  Waypoints");
             ImGui::SetItemTooltip("The reference points supplied to Hybrid A* in this run.");
         }
+    }
+
+    const char* planner_label(TerrainPlanner planner) {
+        switch (planner) {
+            case TerrainPlanner::voxnav:
+                return "VoxNav-GPU";
+            case TerrainPlanner::voxnav_2d:
+                return "VoxNav2D";
+            case TerrainPlanner::smac:
+                return "Smac Hybrid A*";
+        }
+        return "";
     }
 
     void draw_planner_picker(
@@ -122,19 +136,31 @@ namespace {
         bool perlin,
         TerrainPanel::PlanningActions& actions)
     {
-        constexpr auto voxnav = "VoxNav-GPU";
-        constexpr auto smac = "Smac Hybrid A*";
-        const bool using_smac = state.planner == TerrainPlanner::smac;
-        if (!ImGui::BeginCombo("Planner", using_smac ? smac : voxnav)) {
+        if (!ImGui::BeginCombo("Planner", planner_label(state.planner))) {
             return;
         }
-        if (ImGui::Selectable(voxnav, !using_smac)) {
+        if (ImGui::Selectable(
+            planner_label(TerrainPlanner::voxnav),
+            state.planner == TerrainPlanner::voxnav
+        )) {
             actions.planner = TerrainPlanner::voxnav;
         }
 
+        ImGui::BeginDisabled(perlin);
+        if (ImGui::Selectable(
+            planner_label(TerrainPlanner::voxnav_2d),
+            state.planner == TerrainPlanner::voxnav_2d
+        )) {
+            actions.planner = TerrainPlanner::voxnav_2d;
+        }
+        if (perlin && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            ImGui::SetTooltip("Choose a test scene to project onto the 2D grid.");
+        }
+        ImGui::EndDisabled();
+
         const bool available = state.smac_is_built && !perlin;
         ImGui::BeginDisabled(!available);
-        if (ImGui::Selectable(smac, using_smac)) {
+        if (ImGui::Selectable(planner_label(TerrainPlanner::smac), state.planner == TerrainPlanner::smac)) {
             actions.planner = TerrainPlanner::smac;
         }
         if (!available && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
@@ -152,12 +178,12 @@ namespace {
         if (ImGui::RadioButton("Unimpended path", current == ReferencePathMode::unimpended)) {
             actions.reference_mode = ReferencePathMode::unimpended;
         }
-        ImGui::SetItemTooltip("Use the shortened path, drawn in cyan over the original green A*.");
+        ImGui::SetItemTooltip("Use the shortened reference path to guide the next search.");
         ImGui::SameLine();
         if (ImGui::RadioButton("Raw A* path", current == ReferencePathMode::raw_a_star)) {
             actions.reference_mode = ReferencePathMode::raw_a_star;
         }
-        ImGui::SetItemTooltip("Use the original green A* path cells to guide the next search.");
+        ImGui::SetItemTooltip("Use the original A* path cells to guide the next search.");
     }
 
     void draw_planning_actions(
@@ -177,7 +203,7 @@ namespace {
         if (ImGui::Button("Set goal (2)")) {
             actions.set_goal = true;
         }
-        if (state.planner == TerrainPlanner::voxnav) {
+        if (state.planner != TerrainPlanner::smac) {
             draw_reference_modes(state.reference_mode, actions);
             bool early_shots = state.goal_connection_mode == GoalConnectionMode::normal;
             if (ImGui::Checkbox("Early Reeds-Shepp shots", &early_shots)) {

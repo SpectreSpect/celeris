@@ -70,9 +70,9 @@ def read_trial(row):
     )
 
 
-def read_experiment(path):
+def read_experiments(path):
     settings = {}
-    scenes = {}
+    experiments = {}
     with path.open(newline="") as stream:
         reader = csv.DictReader(stream)
         required = {
@@ -84,6 +84,8 @@ def read_experiment(path):
             raise ValueError(f"missing CSV fields: {', '.join(sorted(missing))}")
         for line, row in enumerate(reader, 2):
             try:
+                planner = row.get("planner", "")
+                scenes = experiments.setdefault(planner, {})
                 scene = (row["group"], row["scene"])
                 sample = int(row["sample"])
                 mode = row["state_key_mode"]
@@ -94,7 +96,7 @@ def read_experiment(path):
                 if row.get("reference_mode", "unimpended") != "unimpended":
                     raise ValueError("expected the shortened guide for all variants")
                 configuration = tuple(row.get(field) for field in FIXED_FIELDS)
-                if settings.setdefault(scene, configuration) != configuration:
+                if settings.setdefault((planner, scene), configuration) != configuration:
                     raise ValueError(f"planner configuration changed within {scene[1]}")
                 variants = scenes.setdefault(scene, {}).setdefault(sample, {})
                 if mode in variants:
@@ -102,15 +104,16 @@ def read_experiment(path):
                 variants[mode] = read_trial(row)
             except (TypeError, ValueError) as error:
                 raise ValueError(f"{path}:{line}: {error}") from error
-    if not scenes:
+    if not experiments:
         raise ValueError(f"{path}: no measured trials")
-    for (_, scene), samples in scenes.items():
-        for sample, variants in samples.items():
-            missing = set(MODES).difference(variants)
-            if missing:
-                modes = ", ".join(sorted(missing))
-                raise ValueError(f"{path}: {scene}, sample {sample} missing {modes}")
-    return scenes
+    for planner, scenes in experiments.items():
+        for (_, scene), samples in scenes.items():
+            for sample, variants in samples.items():
+                missing = set(MODES).difference(variants)
+                if missing:
+                    modes = ", ".join(sorted(missing))
+                    raise ValueError(f"{path}: {planner}, {scene}, sample {sample} missing {modes}")
+    return experiments
 
 
 def median_or_none(values):
@@ -242,7 +245,7 @@ def write_csv(path, rows):
         writer.writerows(rows)
 
 
-def plot_results(scenes, paired, output):
+def plot_results(scenes, paired, output, label=""):
     by_case = {
         (r["group"], r["scene"], r["variant_key_mode"]): r
         for r in paired if r["reference_key_mode"] == POSE
@@ -276,7 +279,10 @@ def plot_results(scenes, paired, output):
     )
     height = max(3.2, 0.30 * len(labels) + 2.0)
     fig, axes = plt.subplots(1, 3, figsize=(11.4, height), layout="constrained", sharey=True)
-    fig.suptitle("Closed-set key ablation against the pose key", fontsize=13)
+    title = "Closed-set key ablation against the pose key"
+    if label:
+        title = f"{label} · {title}"
+    fig.suptitle(title, fontsize=13)
     fig.supxlabel(
         "Time ratios use paired valid paths. A dash means no valid time pair. "
         "Expansion changes use all pairs.\nBlue marks more valid paths, fewer expansions, or less time.",
@@ -309,21 +315,80 @@ def plot_results(scenes, paired, output):
     plt.close(fig)
 
 
+def compare_planners(experiments):
+    first_planner, second_planner = experiments
+    first = experiments[first_planner]
+    second = experiments[second_planner]
+    if first.keys() != second.keys():
+        raise ValueError("state-key experiments cover different scenes")
+    for (group, scene), first_samples in first.items():
+        second_samples = second[group, scene]
+        if first_samples.keys() != second_samples.keys():
+            raise ValueError(f"{scene}: sample numbers do not match")
+        for mode in MODES:
+            pairs = [
+                (variants[mode], second_samples[sample][mode])
+                for sample, variants in first_samples.items()
+            ]
+            valid = [(a, b) for a, b in pairs if a.valid and b.valid]
+            outcomes = Counter((a.valid, b.valid) for a, b in pairs)
+            ratios = [a.plan_ms / b.plan_ms for a, b in valid if b.plan_ms > 0]
+            yield {
+                "group": group,
+                "scene": scene,
+                "state_key_mode": mode,
+                "numerator_planner": first_planner,
+                "denominator_planner": second_planner,
+                "pairs": len(pairs),
+                "both_valid": outcomes[True, True],
+                "only_numerator_valid": outcomes[True, False],
+                "only_denominator_valid": outcomes[False, True],
+                "neither_valid": outcomes[False, False],
+                "valid_timing_pairs": len(ratios),
+                "paired_plan_ms_ratio_median": median_or_none(ratios),
+            }
+
+
+def write_experiment(scenes, output, label=""):
+    output.mkdir(parents=True, exist_ok=True)
+    paired = list(paired_summary(scenes))
+    summary = list(scene_summary(scenes))
+    overall = list(overall_summary(paired))
+    write_csv(output / "state-key-summary.csv", summary)
+    write_csv(output / "state-key-paired.csv", paired)
+    write_csv(output / "state-key-overall.csv", overall)
+    plot_results(scenes, paired, output, label)
+    return summary, overall
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     try:
-        scenes = read_experiment(args.input)
+        experiments = read_experiments(args.input)
+        if len(experiments) == 1:
+            write_experiment(next(iter(experiments.values())), args.output)
+            return
+        ordered = dict(sorted(experiments.items(), key=lambda pair: pair[0].startswith("voxnav_2d")))
+        if (len(ordered) != 2 or not next(iter(ordered)).startswith("voxnav_gpu")
+                or not next(reversed(ordered)).startswith("voxnav_2d")):
+            raise ValueError("expected VoxNav-GPU and VoxNav2D in the combined key ablation")
+        cross = list(compare_planners(ordered))
+        combined_summary, combined_overall = [], []
+        for planner, scenes in ordered.items():
+            is_2d = planner.startswith("voxnav_2d")
+            directory = "voxnav-2d" if is_2d else "voxnav-gpu"
+            label = "VoxNav2D" if is_2d else "VoxNav-GPU"
+            summary, overall = write_experiment(scenes, args.output / directory, label)
+            combined_summary.extend({"planner": planner, **row} for row in summary)
+            combined_overall.extend({"planner": planner, **row} for row in overall)
+        write_csv(args.output / "state-key-summary.csv", combined_summary)
+        write_csv(args.output / "state-key-overall.csv", combined_overall)
+        write_csv(args.output / "state-key-cross-planner.csv", cross)
     except ValueError as error:
         parser.error(str(error))
-    args.output.mkdir(parents=True, exist_ok=True)
-    paired = list(paired_summary(scenes))
-    write_csv(args.output / "state-key-summary.csv", list(scene_summary(scenes)))
-    write_csv(args.output / "state-key-paired.csv", paired)
-    write_csv(args.output / "state-key-overall.csv", list(overall_summary(paired)))
-    plot_results(scenes, paired, args.output)
 
 
 if __name__ == "__main__":

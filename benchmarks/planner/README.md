@@ -199,3 +199,65 @@ key for each route and guide from the first measured sample.
 The benchmark above uses aggregate search times. With detailed profiling, the
 early guide index calculation in expanded keys is outside the heuristic timer
 because it precedes deduplication.
+
+## Compare with VoxNav2D
+
+VoxNav2D is the planar CPU implementation of the weighted grid search,
+passability-window guide compression and guide-directed kinematic search.
+The benchmark shares scene geometry, vehicle geometry, state discretization,
+motion primitive settings, expansion limits and goal tolerances between the
+two VoxNav implementations. VoxNav2D uses a finite dense X/Z grid, CPU
+collision masks and no terrain-height state during search. The inflated-map
+variant uses longitudinal footprint samples. The rectangular variant checks
+the oriented body against the projected grid.
+
+`--compare-voxnav-2d` runs VoxNav2D alongside every selected VoxNav-GPU
+configuration. With `--compare-smac`, both planar planners use the same
+height-aware projection of the voxel scene. A column's projected occupancy
+depends on the obstacles and local support in that column. The common external
+validator checks the planar paths against the original geometry. For vertical
+presets it first assigns rear-axle height from the known support surface. Thus
+validity in the projection and validity under the 3D validator can differ.
+The guide and key ablations compare the two VoxNav versions, which expose the
+same set of guide and key modes.
+
+~~~bash
+benchmark=./build/smac/planner_benchmark
+"$benchmark" --compare-smac --compare-voxnav-2d --timing \
+  --export-geometry flat.csv
+"$benchmark" --compare-turns --without-guide --compare-voxnav-2d --timing --samples 9 \
+  --export-geometry turns.csv
+"$benchmark" --compare-smac --compare-voxnav-2d --vertical-clearance --timing --samples 10 \
+  --export-geometry vertical.csv
+"$benchmark" --compare-smac --compare-voxnav-2d --vertical-clearance --rectangular-footprint \
+  --export-geometry vertical-rectangular.csv
+"$benchmark" --compare-state-keys --compare-voxnav-2d --timing --samples 12 \
+  --export-geometry state-key-flat.csv
+"$benchmark" --compare-state-keys --compare-turns --compare-voxnav-2d --timing --samples 12 \
+  --export-geometry state-key-turns.csv
+~~~
+
+Each timed series prepares the scene once, warms up each selected planner and
+configuration, and rotates their execution order across matched requests.
+`plan_ms` includes the weighted grid search, guide preparation and nonholonomic
+search for both VoxNav versions, and native heuristic preparation and search
+for Smac. VoxNav2D includes sampled route reconstruction in its search time.
+Smac converts its native route to world coordinates after the timer.
+Map preparation, path validation and CSV export are outside `plan_ms`.
+
+The new comparison rows identify the method as `voxnav_2d` or
+`voxnav_2d_vehicle_bounds`. Their native nonholonomic `expanded_states` counts
+states that generate successors. `grid_expanded_states` counts VoxNav2D's
+preliminary grid expansions. `planar_projection_ms` records the one shared
+projection cost for a scene on the two planar rows. `scene_load_ms` then
+reports each planner's own map preparation, including mask creation for
+VoxNav2D and the costmap copy for Smac. VoxNav-GPU's preload remains separately
+reported in `voxel_preload_ms`. The two additional CSV columns appear when
+VoxNav2D is selected.
+
+Use the single-request rectangular diagnostic for qualitative clearance
+comparisons. It allows on-demand voxel readback, so its reported times have a
+different measurement boundary from the prepared-map runs. Benchmarking CPU
+planning alone is also possible by replacing `--compare-voxnav-2d` with
+`--voxnav-2d-only` and omitting `--compare-smac`. That mode does not initialize
+Vulkan and can run without a display after building the executable.

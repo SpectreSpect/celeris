@@ -29,6 +29,12 @@ public:
     static float get_length(std::vector<NonholonomicPathElement>& path);
     static std::vector<std::vector<NonholonomicPathElement>> get_all_paths(NonholonomicPos start, NonholonomicPos end, float min_radius);
     static std::vector<NonholonomicPathElement> get_optimal_path(NonholonomicPos start, NonholonomicPos end, float min_radius);
+    // Length in units of min_radius, using the same families as get_optimal_path.
+    [[nodiscard]]
+    static float get_optimal_length(
+        NonholonomicPos start,
+        NonholonomicPos end,
+        float min_radius);
     static std::vector<NonholonomicPos> get_optimal_path_discretized(
         NonholonomicPos start,
         NonholonomicPos end,

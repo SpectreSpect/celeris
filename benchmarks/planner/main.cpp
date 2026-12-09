@@ -18,20 +18,23 @@
 #include <utility>
 #include <vector>
 
+#include "a_star/voxnav_2d.h"
+#include "autopilot/planar_occupancy_grid.h"
 #include "path_metrics.h"
+#include "preset_grid.h"
 #include "preset_runner.h"
 #include "volume_path_metrics.h"
 
 #ifdef CELERIS_HAS_SMAC
 #include "autopilot/smac_runner.h"
-#include "preset_grid.h"
 #endif
 
 namespace planner_benchmark {
     namespace {
         using Clock = std::chrono::steady_clock;
         using Milliseconds = std::chrono::duration<double, std::milli>;
-        constexpr NonholonomicAStar::NonholonomicAStarParams search_defaults{};
+        constexpr PathPlanner::Desc planner_defaults{};
+        constexpr auto& search_defaults = planner_defaults.nonholonomic_astar;
         constexpr auto default_footprint = Footprint::CollisionMode::inflated_map;
         constexpr int timing_samples = 30;
 
@@ -39,6 +42,8 @@ namespace planner_benchmark {
             std::string_view output;
             bool compare_turns = false;
             bool compare_smac = false;
+            bool compare_voxnav_2d = false;
+            bool voxnav_2d_only = false;
             bool compare_state_keys = false;
             bool timing = false;
             bool vertical_clearance = false;
@@ -52,9 +57,13 @@ namespace planner_benchmark {
             MotionDirectionPolicy motion_direction_policy = MotionDirectionPolicy::allow_reverse;
         };
 
+        bool uses_voxnav_2d(const Options& options) {
+            return options.compare_voxnav_2d || options.voxnav_2d_only;
+        }
+
         void print_usage(std::ostream& out) {
             out << "Usage: planner_benchmark [--compare-turns] [--compare-smac] "
-                "[--compare-state-keys] [--timing] "
+                "[--compare-voxnav-2d | --voxnav-2d-only] [--compare-state-keys] [--timing] "
                 "[--rectangular-footprint | --legacy-footprint] [--no-reference-clearance] "
                 "[--batch-chunk-reads] [--profile-nonholonomic] [--prefer-forward] "
                 "[--vertical-clearance] [--without-guide] [--samples N] "
@@ -64,6 +73,8 @@ namespace planner_benchmark {
                 "with Reeds–Shepp connections allowed only near the goal.\n"
                 "--compare-smac adds Nav2 Smac Hybrid A* to each selected scene "
                 "(requires CELERIS_BUILD_SMAC_BENCHMARK=ON).\n"
+                "--compare-voxnav-2d adds the CPU VoxNav planner to the selected configurations.\n"
+                "--voxnav-2d-only runs those CPU configurations without initializing Vulkan.\n"
                 "--compare-smac --timing runs " << timing_samples << " pairs per scene "
                 "with both maps prepared before timing. Use the default planner settings.\n"
                 "--compare-turns --timing measures both guide modes with prepared maps.\n"
@@ -101,6 +112,10 @@ namespace planner_benchmark {
                     options.compare_turns = true;
                 } else if (flag == "--compare-smac" && !options.compare_smac) {
                     options.compare_smac = true;
+                } else if (flag == "--compare-voxnav-2d" && !options.compare_voxnav_2d) {
+                    options.compare_voxnav_2d = true;
+                } else if (flag == "--voxnav-2d-only" && !options.voxnav_2d_only) {
+                    options.voxnav_2d_only = true;
                 } else if (flag == "--compare-state-keys" && !options.compare_state_keys) {
                     options.compare_state_keys = true;
                 } else if (flag == "--timing" && !options.timing) {
@@ -144,12 +159,20 @@ namespace planner_benchmark {
                 (options.vertical_clearance && options.compare_turns)) {
                 return std::nullopt;
             }
+            if (options.voxnav_2d_only && (options.compare_voxnav_2d || options.compare_smac ||
+                options.batch_chunk_reads || options.profile_nonholonomic)) {
+                return std::nullopt;
+            }
+            if (uses_voxnav_2d(options) && options.footprint == Footprint::CollisionMode::centerline) {
+                return std::nullopt;
+            }
             if (options.compare_state_keys &&
                 (!options.timing || options.compare_smac || options.without_guide)) {
                 return std::nullopt;
             }
             if (options.timing &&
-                ((!options.compare_smac && !options.compare_turns && !options.compare_state_keys) ||
+                ((!options.compare_smac && !options.compare_turns && !options.compare_state_keys &&
+                    !uses_voxnav_2d(options)) ||
                  (options.compare_smac && options.compare_turns) ||
                  options.footprint != default_footprint || options.no_reference_clearance ||
                  options.batch_chunk_reads ||
@@ -224,6 +247,8 @@ namespace planner_benchmark {
             std::optional<double> plain_astar_ms;
             std::vector<VolumePathPoint> route;
             std::vector<NonholonomicPos> guide;
+            std::optional<double> planar_projection_ms;
+            std::optional<std::size_t> grid_expanded_states;
         };
 
         struct PlannerProfile {
@@ -239,6 +264,29 @@ namespace planner_benchmark {
         struct VoxNavConfig {
             ReferencePathMode reference_mode;
             StateKeyMode state_key_mode = StateKeyMode::pose;
+        };
+
+        constexpr planning::PlanarGridView planar_view{
+            .camera = preset_grid_view,
+            .radius = preset_grid_radius,
+            .chunk_size = preset_grid_chunk_size,
+            .origin = glm::dvec2(0.0)
+        };
+
+        enum class PlannerKind {
+            voxnav_gpu,
+            voxnav_2d,
+            smac
+        };
+
+        struct BenchmarkCase {
+            PlannerKind kind;
+            VoxNavConfig config;
+        };
+
+        struct BenchmarkSample {
+            PlannerProfile profile;
+            Run run;
         };
 
         std::string_view voxnav_planner_name(Footprint::CollisionMode footprint) {
@@ -296,6 +344,21 @@ namespace planner_benchmark {
                     ? "prefer_forward" : "allow_reverse",
                 state_key_name(config.state_key_mode)
             };
+        }
+
+        PlannerProfile voxnav_2d_profile(
+            VoxNavConfig config,
+            GoalConnectionMode connection,
+            double preferred_reference_clearance_m,
+            const Options& options)
+        {
+            auto profile = voxnav_profile(
+                config, connection, preferred_reference_clearance_m, options
+            );
+            profile.planner = options.footprint == default_footprint
+                ? "voxnav_2d" : "voxnav_2d_vehicle_bounds";
+            profile.batch_chunk_reads.reset();
+            return profile;
         }
 
         std::string_view termination_name(SearchTermination termination) {
@@ -444,6 +507,71 @@ namespace planner_benchmark {
             return run;
         }
 
+        void validate_planar_path(
+            Run& run,
+            std::span<const PathPoint> path,
+            const planner_test_scene::Scene& scene,
+            const VehicleGeometry& vehicle,
+            bool volume)
+        {
+            const auto conversion_start = Clock::now();
+            try {
+                if (volume) {
+                    run.route = lift_path_to_support(
+                        path, scene.pillars, planner_test_scene::voxel_size
+                    );
+                } else {
+                    run.route.reserve(path.size());
+                    for (const auto& point : path) {
+                        run.route.push_back({point, 0.0});
+                    }
+                }
+                validate_path(run, scene, vehicle, volume);
+            } catch (const std::invalid_argument& error) {
+                run.status = "invalid_path";
+                run.details = error.what();
+                run.validation_ms = Milliseconds(Clock::now() - conversion_start).count();
+            }
+        }
+
+        Run run_voxnav_2d(
+            planning::VoxNav2DPlanner& runner,
+            const planner_test_scene::Scene& scene,
+            const VehicleGeometry& vehicle,
+            const planning::VoxNav2DOptions& options,
+            bool volume)
+        {
+            auto result = runner.plan(
+                {scene.start.position, scene.start.heading},
+                {scene.goal.position, scene.goal.heading},
+                options
+            );
+            const auto termination = termination_name(result.termination);
+            Run run{
+                .status = termination,
+                .termination = termination,
+                .expanded_states = result.expanded_states,
+                .plan_ms = result.plan_ms,
+                .unimpended_path_ms = result.unimpended_path_ms,
+                .plain_astar_points = result.plain_astar_points,
+                .reference_waypoints = result.guide.size(),
+                .nonholonomic_astar_ms = result.nonholonomic_astar_ms,
+                .initialize_ms = result.initialize_ms,
+                .plain_astar_ms = result.plain_astar_ms,
+                .grid_expanded_states = result.grid_expanded_states
+            };
+            run.guide.reserve(result.guide.size());
+            for (const auto& waypoint : result.guide) {
+                run.guide.push_back({
+                    .pos = {static_cast<float>(waypoint.x), 0.0f, static_cast<float>(waypoint.y)}
+                });
+            }
+            if (result.termination == SearchTermination::found) {
+                validate_planar_path(run, result.path, scene, vehicle, volume);
+            }
+            return run;
+        }
+
 #ifdef CELERIS_HAS_SMAC
         using planning::SmacRunner;
         using planning::SmacTermination;
@@ -475,12 +603,7 @@ namespace planner_benchmark {
 
         double load_smac_scene(SmacRunner& runner, const planner_test_scene::Scene& scene) {
             const auto start = Clock::now();
-            runner.load(scene.pillars, {
-                .camera = preset_grid_view,
-                .radius = preset_grid_radius,
-                .chunk_size = preset_grid_chunk_size,
-                .origin = glm::dvec2(0.0)
-            });
+            runner.load(scene.pillars, planar_view);
             return Milliseconds(Clock::now() - start).count();
         }
 
@@ -503,24 +626,7 @@ namespace planner_benchmark {
                 .details = result.error
             };
             if (result.termination == SmacTermination::found) {
-                const auto conversion_start = Clock::now();
-                try {
-                    if (volume) {
-                        run.route = lift_path_to_support(
-                            result.path, scene.pillars, planner_test_scene::voxel_size
-                        );
-                    } else {
-                        run.route.reserve(result.path.size());
-                        for (const auto& point : result.path) {
-                            run.route.push_back({point, 0.0});
-                        }
-                    }
-                    validate_path(run, scene, vehicle, volume);
-                } catch (const std::invalid_argument& error) {
-                    run.status = "invalid_path";
-                    run.details = error.what();
-                    run.validation_ms = Milliseconds(Clock::now() - conversion_start).count();
-                }
+                validate_planar_path(run, result.path, scene, vehicle, volume);
             }
             return run;
         }
@@ -543,7 +649,8 @@ namespace planner_benchmark {
             const planner_test_scene::Group& group,
             const planner_test_scene::Choice& choice,
             const PlannerProfile& profile,
-            const Run& run)
+            const Run& run,
+            bool planar_metrics)
         {
             CsvRow row(out);
             row.field(group.name);
@@ -597,6 +704,10 @@ namespace planner_benchmark {
             row.field(run.initialize_ms);
             row.field(run.plain_astar_ms);
             row.field(profile.state_key_mode);
+            if (planar_metrics) {
+                row.field(run.planar_projection_ms);
+                row.field(run.grid_expanded_states);
+            }
             out << '\n';
         }
 
@@ -708,7 +819,12 @@ namespace planner_benchmark {
             "footprint_body_pose_ms,footprint_body_pose_calls,"
             "footprint_body_sweep_ms,footprint_body_sweep_calls,scene_load_ms,"
             "motion_direction_policy,voxel_preload_ms,sample,initialize_ms,plain_astar_ms,"
-            "state_key_mode\n";
+            "state_key_mode";
+        const bool include_planar_metrics = uses_voxnav_2d(options);
+        if (include_planar_metrics) {
+            out << ",planar_projection_ms,grid_expanded_states";
+        }
+        out << '\n';
 
         constexpr std::array guide_configs{
             VoxNavConfig{ReferencePathMode::unimpended},
@@ -725,21 +841,56 @@ namespace planner_benchmark {
         const auto active_configs = options.compare_state_keys
             ? std::span<const VoxNavConfig>(key_configs)
             : std::span(guide_configs).first(guide_count);
+        std::vector<BenchmarkCase> cases;
+        for (const auto config : active_configs) {
+            if (!options.voxnav_2d_only) {
+                cases.push_back({PlannerKind::voxnav_gpu, config});
+            }
+            if (include_planar_metrics) {
+                cases.push_back({PlannerKind::voxnav_2d, config});
+            }
+        }
+        if (options.compare_smac) {
+            cases.push_back({PlannerKind::smac, active_configs.front()});
+        }
+
         const auto footprint = options.footprint;
         const bool use_reference_clearance = !options.no_reference_clearance &&
             !options.vertical_clearance && footprint != Footprint::CollisionMode::inflated_map;
-        PresetRunner runner(
-            PresetRunner::GoalAcceptance::tolerance,
-            footprint,
-            use_reference_clearance,
-            options.batch_chunk_reads,
-            options.profile_nonholonomic
-        );
-        const auto clearance = use_reference_clearance ? runner.vehicle().size.x * 0.5 : 0.0;
+        std::optional<PresetRunner> gpu;
+        if (!options.voxnav_2d_only) {
+            gpu.emplace(
+                PresetRunner::GoalAcceptance::tolerance,
+                footprint,
+                use_reference_clearance,
+                options.batch_chunk_reads,
+                options.profile_nonholonomic
+            );
+        }
+        const auto vehicle = gpu ? gpu->vehicle() : load_preset_vehicle();
+        const auto clearance = use_reference_clearance ? vehicle.size.x * 0.5 : 0.0;
+        std::optional<planning::VoxNav2DPlanner> voxnav_2d;
+        if (include_planar_metrics) {
+            voxnav_2d.emplace(vehicle, planning::VoxNav2DConfig{
+                .collision_mode = footprint == default_footprint
+                    ? planning::VoxNav2DCollisionMode::inflated_map
+                    : planning::VoxNav2DCollisionMode::rectangular_body,
+                .expansion_limit = search_defaults.iteration_limit,
+                .heading_bins = search_defaults.num_theta_bins,
+                .integration_steps = static_cast<int>(search_defaults.integration_steps),
+                .periodic_connection_interval = search_defaults.try_reeds_shepp_interval,
+                .footprint_samples = static_cast<int>(planner_defaults.footprint_samples),
+                .guide_window = static_cast<int>(planner_defaults.unimpended_window_size),
+                .max_steer = search_defaults.max_steer,
+                .primitive_length = search_defaults.motion_simulation_dist,
+                .goal_position_tolerance = search_defaults.max_goal_position_error,
+                .goal_heading_tolerance = search_defaults.max_goal_heading_error_radians,
+                .allow_diagonal_moves = search_defaults.allow_diagonal_moves
+            });
+        }
 #ifdef CELERIS_HAS_SMAC
         std::optional<SmacRunner> smac;
         if (options.compare_smac) {
-            const auto& vehicle = runner.vehicle();
             const auto wheelbase = vehicle.front_axle_from_rear - vehicle.rear_axle_from_rear;
             smac.emplace(
                 vehicle,
@@ -760,93 +911,130 @@ namespace planner_benchmark {
                 const auto connection = right_angle && (!options.timing || options.compare_turns)
                     ? GoalConnectionMode::near_goal_only
                     : GoalConnectionMode::normal;
-                auto profile = voxnav_profile(active_configs.front(), connection, clearance, options);
+                auto profile = options.voxnav_2d_only
+                    ? voxnav_2d_profile(active_configs.front(), connection, clearance, options)
+                    : voxnav_profile(active_configs.front(), connection, clearance, options);
                 try {
                     const auto scene = planner_test_scene::make(choice.preset);
-                    const auto load_start = Clock::now();
-                    runner.load(scene);
-                    const auto scene_load_ms = Milliseconds(Clock::now() - load_start).count();
                     if (geometry) {
-                        write_scene_geometry(*geometry, choice.name, scene, runner.vehicle());
+                        write_scene_geometry(*geometry, choice.name, scene, vehicle);
                     }
+                    double gpu_load_ms = 0.0;
                     std::optional<double> preload_ms;
-                    if (options.timing) {
-                        const auto preload_start = Clock::now();
-                        runner.preload_voxel_cache();
-                        preload_ms = Milliseconds(Clock::now() - preload_start).count();
+                    if (gpu) {
+                        const auto load_start = Clock::now();
+                        gpu->load(scene);
+                        gpu_load_ms = Milliseconds(Clock::now() - load_start).count();
+                        if (options.timing) {
+                            const auto preload_start = Clock::now();
+                            gpu->preload_voxel_cache();
+                            preload_ms = Milliseconds(Clock::now() - preload_start).count();
+                        }
+                    }
+
+                    std::optional<planning::PlanarOccupancyGrid> planar_map;
+                    std::optional<double> projection_ms;
+                    std::optional<double> planar_load_ms;
+                    if (voxnav_2d) {
+                        const auto project_start = Clock::now();
+                        planar_map.emplace(planning::project_planar_occupancy(
+                            scene.pillars, planar_view, vehicle.size.y, planner_test_scene::voxel_size
+                        ));
+                        projection_ms = Milliseconds(Clock::now() - project_start).count();
+
+                        const auto load_start = Clock::now();
+                        voxnav_2d->load(*planar_map);
+                        planar_load_ms = Milliseconds(Clock::now() - load_start).count();
                     }
 #ifdef CELERIS_HAS_SMAC
                     std::optional<double> smac_load_ms;
                     if (smac) {
-                        smac_load_ms = load_smac_scene(*smac, scene);
+                        if (planar_map) {
+                            const auto load_start = Clock::now();
+                            smac->load(*planar_map);
+                            smac_load_ms = Milliseconds(Clock::now() - load_start).count();
+                        } else {
+                            smac_load_ms = load_smac_scene(*smac, scene);
+                        }
                     }
 #endif
+                    std::vector<BenchmarkSample> planned(cases.size());
                     const int first = options.timing ? 0 : 1;
                     const int last = options.timing ? options.samples : 1;
                     for (int sample = first; sample <= last; ++sample) {
-#ifdef CELERIS_HAS_SMAC
-                        Run smac_run;
-                        const bool smac_first = smac && sample % 2 == 0;
-                        if (smac_first) {
-                            profile = smac_profile;
-                            smac_run = run_smac(*smac, scene, runner.vehicle(), volume);
-                        }
-#endif
+                        const bool legacy_smac_order = options.compare_smac && !include_planar_metrics;
+                        const auto sample_index = static_cast<std::size_t>(sample);
                         const auto shift = options.timing
-                            ? static_cast<std::size_t>(sample) % active_configs.size()
-                            : 0;
-                        for (std::size_t offset = 0; offset < active_configs.size(); ++offset) {
-                            const auto config = active_configs[
-                                (offset + shift) % active_configs.size()
-                            ];
-                            profile = voxnav_profile(config, connection, clearance, options);
-                            auto run = run_voxnav(
-                                runner,
-                                scene,
-                                config,
-                                connection,
-                                options.motion_direction_policy,
-                                scene_load_ms,
-                                volume
-                            );
+                            ? (sample_index + legacy_smac_order) % cases.size() : 0;
+                        for (std::size_t offset = 0; offset < cases.size(); ++offset) {
+                            const auto index = (offset + shift) % cases.size();
+                            const auto [kind, config] = cases[index];
+                            Run run;
+                            switch (kind) {
+                                case PlannerKind::voxnav_gpu:
+                                    profile = voxnav_profile(config, connection, clearance, options);
+                                    run = run_voxnav(
+                                        *gpu, scene, config, connection,
+                                        options.motion_direction_policy, gpu_load_ms, volume
+                                    );
+                                    run.voxel_preload_ms = preload_ms;
+                                    break;
+                                case PlannerKind::voxnav_2d:
+                                    profile = voxnav_2d_profile(
+                                        config, connection, clearance, options
+                                    );
+                                    run = run_voxnav_2d(
+                                        *voxnav_2d, scene, vehicle, {
+                                            .reference_mode = config.reference_mode,
+                                            .goal_connection = connection,
+                                            .direction_policy = options.motion_direction_policy,
+                                            .state_key_mode = config.state_key_mode,
+                                            .use_reference_clearance = use_reference_clearance
+                                        }, volume
+                                    );
+                                    run.scene_load_ms = planar_load_ms;
+                                    run.planar_projection_ms = projection_ms;
+                                    break;
+                                case PlannerKind::smac:
+#ifdef CELERIS_HAS_SMAC
+                                    profile = smac_profile;
+                                    run = run_smac(*smac, scene, vehicle, volume);
+                                    run.scene_load_ms = smac_load_ms;
+                                    run.planar_projection_ms = projection_ms;
+                                    break;
+#else
+                                    throw std::logic_error("Smac is disabled in this build.");
+#endif
+                            }
                             if (options.timing) {
                                 require_measured_run(run);
                                 run.sample = sample;
-                                run.voxel_preload_ms = preload_ms;
                             }
-                            if (sample != 0) {
-                                write_run(out, group, choice, profile, run);
-                                if (sample == 1 && geometry) {
-                                    write_run_geometry(*geometry, choice.name, profile, run);
-                                }
+                            planned[index] = {profile, std::move(run)};
+                        }
+                        if (sample == 0) {
+                            continue;
+                        }
+                        const auto output_shift = legacy_smac_order ? 0 : shift;
+                        for (std::size_t offset = 0; offset < cases.size(); ++offset) {
+                            const auto index = (offset + output_shift) % cases.size();
+                            const auto& record = planned[index];
+                            write_run(
+                                out, group, choice, record.profile, record.run, include_planar_metrics
+                            );
+                            if (sample == 1 && geometry) {
+                                write_run_geometry(
+                                    *geometry, choice.name, record.profile, record.run
+                                );
                             }
                         }
-#ifdef CELERIS_HAS_SMAC
-                        if (smac) {
-                            profile = smac_profile;
-                            if (!smac_first) {
-                                smac_run = run_smac(*smac, scene, runner.vehicle(), volume);
-                            }
-                            if (options.timing) {
-                                require_measured_run(smac_run);
-                                smac_run.sample = sample;
-                            }
-                            smac_run.scene_load_ms = smac_load_ms;
-                            if (sample != 0) {
-                                write_run(out, group, choice, profile, smac_run);
-                                if (sample == 1 && geometry) {
-                                    write_run_geometry(*geometry, choice.name, profile, smac_run);
-                                }
-                            }
-                        }
-#endif
                     }
                 } catch (const std::exception& error) {
                     write_run(out, group, choice, profile, Run{
                         .status = "runner_error",
                         .termination = "error",
                         .details = error.what()
-                    });
+                    }, include_planar_metrics);
                     throw;
                 }
             }

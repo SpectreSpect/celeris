@@ -6,19 +6,12 @@
 #include <string>
 #include <vector>
 
-#include <glm/vec3.hpp>
-
+#include "planar_occupancy_grid.h"
 #include "planner_route.h"
 #include "vehicle_geometry.h"
-#include "../voxel_grid_vulkan/terrain/flat_terrain.h"
 
 namespace planning {
-    struct SmacGridView {
-        glm::vec3 camera; // Camera in the local voxel grid, in metres.
-        float radius;
-        glm::ivec3 chunk_size;
-        glm::dvec2 origin; // World X/Z at the local grid's origin, aligned to chunks.
-    };
+    using SmacGridView = PlanarGridView;
 
     enum class SmacTermination {
         found,
@@ -52,9 +45,10 @@ namespace planning {
 
         ~SmacRunner();
 
-    // Project obstacle spans against the body above each column's declared support height.
-    // Pillars use absolute voxel indices. Planning poses are local.
+        // Pillars use absolute voxel indices. Planning poses are local.
         void load(std::span<const terrain::Pillar> pillars, const SmacGridView& view);
+
+        void load(const PlanarOccupancyGrid& grid);
 
         /*
             Coordinates refer to the rear axle. The native samples are returned in
