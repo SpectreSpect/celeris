@@ -12,4 +12,6 @@ struct VehicleState {
     double steering_angle = 0.0;
     double steering_rate = 0.0;
     double steering_acceleration = 0.0;
+
+    bool operator==(const VehicleState&) const = default;
 };

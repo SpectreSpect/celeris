@@ -298,6 +298,9 @@ TerrainPanel::PlanningActions TerrainPanel::update(
     auto actions = planning_shortcuts(planning, scene ? std::optional(m_pillar_height) : std::nullopt);
     if (ImGui::Begin("Terrain planning", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::PushItemWidth(154);
+        ImGui::BeginDisabled(planning.busy);
+        actions.open_dynamics = ImGui::Button("Hybrid dynamics");
+        ImGui::EndDisabled();
         if (ImGui::CollapsingHeader("Test scenes", ImGuiTreeNodeFlags_DefaultOpen)) {
             draw_scene_controls(scene, planning.busy, actions);
         }

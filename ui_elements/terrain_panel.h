@@ -31,6 +31,7 @@ public:
     };
 
     struct PlanningActions {
+        bool open_dynamics = false;
         bool set_start = false;
         bool set_goal = false;
         bool build_path = false;

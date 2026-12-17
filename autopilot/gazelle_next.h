@@ -35,8 +35,17 @@ public:
         MeshManager& mesh_manager,
         MaterialInstanceManager& material_instance_manager,
         const VehicleGeometry& vehicle_geometry,
-        float skybox_exposure
-    );
+        float skybox_exposure);
+
+    GazelleNext(
+        Mesh& cube,
+        Mesh& cylinder,
+        SlotPassInstance& pbr,
+        const VehicleGeometry& vehicle_geometry,
+        float skybox_exposure);
+
+    // Virtual bicycle steering angle in radians, positive from +X toward +Z.
+    void set_steering_angle(float angle);
 
     void update_layout();
     void set_rear_axle_position(const glm::vec3& position);

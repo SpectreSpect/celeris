@@ -5,6 +5,7 @@
 #include "../renderer/material_data_types.h"
 
 #include <algorithm>
+#include <cmath>
 #include <glm/gtc/constants.hpp>
 #include <glm/gtc/quaternion.hpp>
 
@@ -13,16 +14,30 @@ GazelleNext::GazelleNext(
     MaterialInstanceManager& material_instance_manager,
     const VehicleGeometry& vehicle_geometry,
     float skybox_exposure)
+    :   GazelleNext(
+            mesh_manager.cube,
+            mesh_manager.cylinder,
+            material_instance_manager.pbr,
+            vehicle_geometry,
+            skybox_exposure)
+{}
+
+GazelleNext::GazelleNext(
+    Mesh& cube,
+    Mesh& cylinder,
+    SlotPassInstance& pbr,
+    const VehicleGeometry& vehicle_geometry,
+    float skybox_exposure)
     :   m_vehicle_geometry(vehicle_geometry),
-        m_compartment_1(mesh_manager.cube, material_instance_manager.pbr),
-        m_compartment_2(mesh_manager.cube, material_instance_manager.pbr),
-        m_compartment_connector(mesh_manager.cube, material_instance_manager.pbr),
-        m_compartment_3(mesh_manager.cube, material_instance_manager.pbr),
-        m_left_rear_wheel(mesh_manager.cylinder, material_instance_manager.pbr),
-        m_right_rear_wheel(mesh_manager.cylinder, material_instance_manager.pbr),
-        m_left_front_wheel(mesh_manager.cylinder, material_instance_manager.pbr),
-        m_right_front_wheel(mesh_manager.cylinder, material_instance_manager.pbr),
-        m_lidar(mesh_manager.cylinder, material_instance_manager.pbr)
+        m_compartment_1(cube, pbr),
+        m_compartment_2(cube, pbr),
+        m_compartment_connector(cube, pbr),
+        m_compartment_3(cube, pbr),
+        m_left_rear_wheel(cylinder, pbr),
+        m_right_rear_wheel(cylinder, pbr),
+        m_left_front_wheel(cylinder, pbr),
+        m_right_front_wheel(cylinder, pbr),
+        m_lidar(cylinder, pbr)
 {
     update_layout();
 
@@ -157,6 +172,22 @@ void GazelleNext::update_layout() {
     m_lidar.transform.position = glm::vec3(0.0f);
     m_lidar.transform.rotation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
     m_lidar.transform.scale = lidar_scale;
+}
+
+void GazelleNext::set_steering_angle(float angle) {
+    // Both front wheel axes intersect the rear axle at the centre of the turn.
+    const float wheelbase = m_vehicle_geometry.front_axle_from_rear -
+        m_vehicle_geometry.rear_axle_from_rear;
+    const float tangent = std::tan(angle);
+    const float turn = wheelbase * tangent;
+    const float offset = 0.5f * m_vehicle_geometry.axle_track_width * tangent;
+
+    const glm::vec3 up(0.0f, 1.0f, 0.0f);
+    const auto neutral = m_left_rear_wheel.transform.rotation;
+    m_left_front_wheel.transform.rotation =
+        glm::angleAxis(-std::atan2(turn, wheelbase + offset), up) * neutral;
+    m_right_front_wheel.transform.rotation =
+        glm::angleAxis(-std::atan2(turn, wheelbase - offset), up) * neutral;
 }
 
 void GazelleNext::set_rear_axle_position(const glm::vec3& position) {

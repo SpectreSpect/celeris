@@ -64,6 +64,10 @@ public:
     void set_light_source(uint32_t slot_id, LightSource light_source);
     void update_light_sources(uint32_t frame_id);
     void update_clusters(const std::vector<AABB> &clusters, const glm::mat4& view_matrix);
+    /*
+        As for update(), the frame must be free for CPU writes until graphics
+        submission. With no active lights the shader sees zero in every cluster.
+    */
     void update_light_indices_for_clusters(uint32_t frame_id, const Camera& camera);
     void set_cluster_aabbs(uint32_t frame_id, std::vector<AABB>& aabbs);
     bool sphere_intersects_aabb_view_space(const glm::vec3 &center_vs, float radius, const AABB &aabb) const noexcept;
@@ -105,6 +109,7 @@ private:
 
     std::vector<LightSource> m_light_sources;
     std::vector<std::vector<size_t>> m_lights_in_clusters;
+    std::vector<uint32_t> m_empty_cluster_counts;
 
     // VulkanBuffer m_light_source_ssbo;
     // VulkanBuffer m_lights_in_clusters_ssbo;

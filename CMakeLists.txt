@@ -182,6 +182,9 @@ target_sources(${runtime_target} PRIVATE
   autopilot/sensors/lidar/lidar_scan_receiver.cpp
   autopilot/sensors/steering_wheel/steering_angle_receiver.cpp
   autopilot/dynamics/ackermann_dynamics.cpp
+  autopilot/dynamics/gazelle_simulation.cpp
+  autopilot/gazelle_dynamics_view.cpp
+  ui_elements/dynamics_panel.cpp
   autopilot/recorder/lidar_odometry_recorder.cpp
   autopilot/sensors/lidar/lidar_message.cpp
   autopilot/recorder/lidar_message_odometry_recorder.cpp
@@ -458,7 +461,20 @@ if(CELERIS_BUILD_SMAC_BENCHMARK)
   endif()
 endif()
 
+add_executable(dynamics_benchmark benchmarks/dynamics/main.cpp)
+target_link_libraries(dynamics_benchmark PRIVATE celeris_runtime)
+target_include_directories(dynamics_benchmark PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+
 if(BUILD_TESTING)
+  foreach(model IN ITEMS trajectory assembly planet vehicle simulation)
+    add_executable(dynamics_${model}_test tests/dynamics/${model}_test.cpp)
+    target_compile_features(dynamics_${model}_test PRIVATE cxx_std_20)
+    target_include_directories(dynamics_${model}_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    add_test(NAME dynamics_${model} COMMAND dynamics_${model}_test)
+  endforeach()
+  target_link_libraries(dynamics_vehicle_test PRIVATE celeris_runtime)
+  target_link_libraries(dynamics_simulation_test PRIVATE celeris_runtime)
+
   add_executable(perlin_terrain_test
     tests/terrain/perlin_terrain_test.cpp
     voxel_grid_vulkan/terrain/perlin_terrain.cpp

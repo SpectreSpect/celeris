@@ -12,22 +12,21 @@
 
 LightingSystem::LightingSystem(VulkanEngine& engine, ComputePassManager& compute_pass_manager)
     :   m_engine(engine),
-        // m_frame_resources(m_frame_resources),
-        m_build_cluster_light_lists_pass(compute_pass_manager.build_cluster_light_lists_cp, compute_pass_manager.descriptor_pool()),
-    
+        m_build_cluster_light_lists_pass(
+            compute_pass_manager.build_cluster_light_lists_cp,
+            compute_pass_manager.descriptor_pool()
+        ),
+        m_compute_command_buffer(engine.device(), engine.compute_command_pool()),
+        m_compute_fence(engine.device()),
         m_light_sources(m_max_num_light_sources, {glm::vec4(0.0f), glm::vec4(0.0f)}),
         m_lights_in_clusters(m_total_clusters_count),
-        // m_light_source_ssbo(VulkanBuffer::create_host_visible_storage_buffer(engine, sizeof(LightSource) * m_max_num_light_sources)),
-        // m_lights_in_clusters_ssbo(VulkanBuffer::create_host_visible_storage_buffer(engine, sizeof(unsigned int) * m_lights_in_clusters_size)),
-        // m_num_lights_in_clusters_ssbo(VulkanBuffer::create_host_visible_transfer_dst_storage_buffer(engine, sizeof(unsigned int) * m_total_clusters_count)),
-        // m_cluster_aabbs_ssbo(VulkanBuffer::create_host_visible_storage_buffer(engine, sizeof(AABB) * m_total_clusters_count)),
-        // m_uniform_buffer(VulkanBuffer::create_host_visible_uniform_buffer(engine, sizeof(LightingSystemUniform))),
-        m_compute_command_buffer(engine.device(), engine.compute_command_pool()),
-        m_compute_fence(engine.device()) {
+        m_empty_cluster_counts(m_total_clusters_count, 0)
+{
     LOG_METHOD();
-    
-    for (auto &v : m_lights_in_clusters)
-        v.reserve(m_max_lights_per_cluster);
+
+    for (auto& lights : m_lights_in_clusters) {
+        lights.reserve(m_max_lights_per_cluster);
+    }
 }
 
 void LightingSystem::set_light_source(uint32_t slot_id, LightSource light_source) {
@@ -85,30 +84,30 @@ void LightingSystem::update_clusters(const std::vector<AABB> &clusters, const gl
 void LightingSystem::update_light_indices_for_clusters(uint32_t frame_id, const Camera& camera) {
     LOG_METHOD();
 
-    uint32_t x_count = math_utils::div_up_u32(m_total_clusters_count, 256u);
-    // uint32_t y_count = m_light_sources.size();
-    uint32_t y_count = uint32_t(m_active_light_count);
-
-    if (y_count == 0) {
+    FrameData& frame_data = get_frame_data(frame_id);
+    if (m_active_light_count == 0) {
+        /*
+            Even an empty scene reads these counts in the PBR shader. The
+            current frame's fence has signalled and the buffer is host-visible.
+            The next graphics submission makes this upload visible to the shader.
+        */
+        frame_data.num_lights_in_clusters_ssbo.upload(m_empty_cluster_counts);
         return;
     }
 
-
-    FrameData& frame_data = get_frame_data(frame_id);
-
+    const uint32_t x_count = math_utils::div_up_u32(m_total_clusters_count, 256u);
+    const auto y_count = static_cast<uint32_t>(m_active_light_count);
     LightingBuildUniform uniform_data{};
 
     uniform_data.num_clusters = m_total_clusters_count;
     uniform_data.max_lights_per_cluster = uint32_t(m_max_lights_per_cluster);
-    uniform_data.num_light_sources = uint32_t(m_active_light_count);
+    uniform_data.num_light_sources = y_count;
     uniform_data.view_matrix = camera.get_view_matrix();
 
     frame_data.lighting_build_uniform.upload(
         &uniform_data,
         sizeof(LightingBuildUniform)
     );
-
-    
 
     m_build_cluster_light_lists_pass.set_uniform_buffer(0, frame_data.lighting_build_uniform);
     m_build_cluster_light_lists_pass.set_storage_buffer(4, frame_data.cluster_aabbs_ssbo);
@@ -345,9 +344,11 @@ void LightingSystem::update_clustered_lighting_uniform(
 }
 
 void LightingSystem::update(uint32_t frame_id, const Window& window, const Camera& camera) {
-    update_cluster_structure(frame_id, window, camera);
     update_clustered_lighting_uniform(frame_id, window, camera);
-    update_light_sources(frame_id);
+    if (m_active_light_count != 0) {
+        update_cluster_structure(frame_id, window, camera);
+        update_light_sources(frame_id);
+    }
     update_light_indices_for_clusters(frame_id, camera);
 }
 
