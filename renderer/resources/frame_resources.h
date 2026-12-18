@@ -104,7 +104,8 @@ public:
 
     DescriptorSetLayout& descriptor_layout() noexcept;
 
-    void update_camera(uint32_t frame_id, const Window& window, const Camera& camera);
+    CameraUniform update_camera(uint32_t frame_id, const Window& window, const Camera& camera);
+
     void bind(uint32_t frame_id, VulkanCommandBuffer& command_buffer, Pipeline& pipeline, uint32_t set_binding);
     FrameData& frame_data(uint32_t frame_id);
 

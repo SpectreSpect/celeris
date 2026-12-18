@@ -1,7 +1,9 @@
 #pragma once
 
 #include <cstdint>
+#include <deque>
 #include <optional>
+#include <vector>
 
 #include "../../renderer/transform.h"
 #include "../odometry/odometry.h"
@@ -17,6 +19,14 @@ namespace celeris::models {
     */
     class LiveVehicleTrajectory {
     public:
+        struct Sample {
+            simulation::Timestamp time;
+            glm::vec3 position;
+            bool applied_event;
+
+            bool operator==(const Sample&) const = default;
+        };
+
         LiveVehicleTrajectory(const VehicleGeometry& geometry, double max_steering_angle);
 
         void reset();
@@ -42,6 +52,21 @@ namespace celeris::models {
         [[nodiscard]]
         uint64_t corrections() const noexcept;
 
+        /*
+            Borrowed until the next update. One post-event position per timestamp,
+            plus samples between events. Late scans replace the affected suffix.
+            Reset and a new sensor epoch start a new trace.
+        */
+        [[nodiscard]]
+        const std::deque<Sample>& history() const noexcept;
+
+        [[nodiscard]]
+        uint64_t revision() const noexcept;
+
+        // Continue from the current rear axle without changing live dynamics.
+        [[nodiscard]]
+        std::vector<glm::vec3> prediction() const;
+
     private:
         using Timestamp = simulation::Timestamp;
 
@@ -49,6 +74,9 @@ namespace celeris::models {
         double m_max_steering;
         double m_steering = 0.0;
         std::optional<GazelleSystem> m_system;
+        std::deque<Sample> m_history;
+        uint64_t m_revision = 0;
+        Timestamp m_epoch{};
         Timestamp m_now{};
         Timestamp m_last_correction{};
         Transform m_transform;
@@ -57,6 +85,10 @@ namespace celeris::models {
         VehicleState m_state;
         uint64_t m_corrections = 0;
 
-        void evaluate(Timestamp time);
+        void evaluate(Timestamp changed_at);
+
+        void update_history(Timestamp changed_at);
+
+        void append_until(Timestamp event_time);
     };
 }

@@ -72,6 +72,7 @@ struct PointUniform {
 struct alignas(16) LineMaterialData {
     alignas(16) glm::vec4 color;
     float line_width_pixels;
+    std::uint32_t round_points = 0;
 };
 
 struct PointCloudMaterialData {

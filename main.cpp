@@ -174,7 +174,6 @@ int main(int argc, char** argv) {
         ui.begin_frame();
         autopilot.update();
         controls.update(camera, flight);
-        visualizer.update();
 
         using CameraMode = CelerisUserController::CameraControllerMode;
         if (controls.camera_controller_mode() == CameraMode::ThirdPerson) {
@@ -184,7 +183,8 @@ int main(int argc, char** argv) {
             flight.update(window, elapsed);
         }
 
-        frames.update_camera(engine.current_frame(), window, camera);
+        const auto view = frames.update_camera(engine.current_frame(), window, camera);
+        visualizer.update(view.proj * view.view, view.viewport);
         lighting.update(engine.current_frame(), window, camera);
         grid.update(window, camera);
         record_frame(engine, renderer, scene, ui, image_index);

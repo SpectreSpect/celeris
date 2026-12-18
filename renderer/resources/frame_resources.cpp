@@ -81,12 +81,16 @@ DescriptorSetLayout& FrameResources::descriptor_layout() noexcept {
     return m_descriptor_layout;
 }
 
-void FrameResources::update_camera(uint32_t frame_id, const Window& window, const Camera& camera) {
+FrameResources::CameraUniform FrameResources::update_camera(
+    uint32_t frame_id,
+    const Window& window,
+    const Camera& camera)
+{
     LOG_METHOD();
 
     logger().check(frame_id < m_frame_data.size(), "Frame index was out of bounds");
 
-    static CameraUniform ubo;
+    CameraUniform ubo;
 
     float aspect = float(window.width()) / float(window.height());
 
@@ -96,6 +100,7 @@ void FrameResources::update_camera(uint32_t frame_id, const Window& window, cons
     ubo.viewport = {window.width(), window.height()};
 
     m_frame_data[frame_id].camera_uniform.upload(&ubo, sizeof(CameraUniform));
+    return ubo;
 }
 
 void FrameResources::bind(uint32_t frame_id, VulkanCommandBuffer& command_buffer, Pipeline& pipeline, uint32_t set_binding) {

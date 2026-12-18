@@ -10,8 +10,21 @@
 #include "route_style.h"
 #include "../managers/material_instance_manager.h"
 #include "../managers/mesh_manager.h"
+#include "../renderer/lines/dashed_polyline.h"
+#include "../renderer/lines/point_spacing.h"
 
 namespace {
+    constexpr glm::vec4 prediction_color(1.0f, 0.56f, 0.015f, 1.0f);
+    constexpr glm::vec4 travelled_color(0.01f, 0.92f, 0.57f, 1.0f);
+    constexpr glm::vec4 event_color(1.0f, 0.055f, 0.35f, 1.0f);
+
+    void layer_control(const char* label, FrameLineLayer& layer, glm::vec4 color) {
+        const auto srgb = glm::pow(glm::vec3(color), glm::vec3(1.0f / 2.2f));
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(srgb.r, srgb.g, srgb.b, 1.0f));
+        ImGui::Checkbox(label, &layer.visible);
+        ImGui::PopStyleColor();
+    }
+
     bool intersects_body(glm::vec3 origin, glm::vec3 shaft, glm::vec3 half_size) {
         float enter = 0.0f;
         float exit = 1.0f;
@@ -84,6 +97,15 @@ CelerisVisualizer::CelerisVisualizer(
         m_reference(*celeris.engine(), meshes.line_quad, materials.line, 5.5f),
         m_route(*celeris.engine(), meshes.line_quad, materials.line, 3.5f),
         m_waypoints(*celeris.engine(), meshes.line_quad, materials.line, 9.0f),
+        m_prediction(*celeris.engine(), meshes.line_quad, materials.line, 4.0f),
+        m_travelled(*celeris.engine(), meshes.line_quad, materials.line, 4.0f),
+        m_events(
+            *celeris.engine(),
+            meshes.line_quad,
+            materials.line,
+            7.0f,
+            FrameLineLayer::PointShape::Circle
+        ),
         m_point_map(*celeris.engine(), meshes, materials)
 {
     m_guide.visible = false;
@@ -95,9 +117,11 @@ CelerisVisualizer::CelerisVisualizer(
     add_child(m_reference);
     add_child(m_route);
     add_child(m_waypoints);
+    add_child(m_prediction);
+    add_child(m_travelled);
+    add_child(m_events);
     add_child(m_start);
     add_child(m_goal);
-    update();
     add_child(m_vehicle);
 }
 
@@ -111,10 +135,14 @@ glm::vec3 CelerisVisualizer::vehicle_position() const noexcept {
     return m_celeris.vehicle_transform().position;
 }
 
-void CelerisVisualizer::update() {
+void CelerisVisualizer::update(const glm::mat4& view_projection, glm::vec2 viewport) {
     m_vehicle.set_rear_axle_center_transform(m_celeris.vehicle_transform());
     m_vehicle.set_steering_angle(m_celeris.vehicle_steering_angle());
     update_markers();
+    update_trajectory();
+    if (m_events.visible) {
+        update_events(view_projection, viewport);
+    }
 
     const auto generation = m_celeris.path_generation();
     if (generation != m_path_generation) {
@@ -127,6 +155,43 @@ void CelerisVisualizer::update() {
     m_point_map.visible = m_show_point_map && point_map.map_point_count() != 0;
     if (m_point_map.visible) {
         m_point_map.set_instance_view(point_map.get_map_instance_view());
+    }
+}
+
+void CelerisVisualizer::update_trajectory() {
+    const auto& trajectory = m_celeris.vehicle_trajectory();
+    const auto revision = trajectory.revision();
+    if (m_prediction.visible && revision != m_prediction_revision) {
+        const auto points = trajectory.prediction();
+        m_prediction.begin_update(points.size());
+        append_dashed_polyline(points, 0.85f, 0.45f, prediction_color, m_prediction);
+        m_prediction_revision = revision;
+    }
+
+    if (m_travelled.visible && revision != m_history_revision) {
+        const auto& samples = trajectory.history();
+        m_travelled.begin_update(samples.size());
+        std::optional<glm::vec3> previous;
+        for (const auto& sample : samples) {
+            const auto point = sample.position;
+            if (previous && *previous != point) {
+                m_travelled.push_back({*previous, point, travelled_color});
+            }
+            previous = point;
+        }
+        m_history_revision = revision;
+    }
+}
+
+void CelerisVisualizer::update_events(const glm::mat4& view_projection, glm::vec2 viewport) {
+    const auto& samples = m_celeris.vehicle_trajectory().history();
+    m_events.begin_update(samples.size());
+    PointSpacing spacing(view_projection, viewport, m_event_spacing);
+    for (const auto& sample : samples) {
+        if (sample.applied_event && spacing.accept(sample.position)) {
+            const auto marker = sample.position + glm::vec3(0, 0.02f, 0);
+            m_events.push_back({marker, marker, event_color});
+        }
     }
 }
 
@@ -200,4 +265,13 @@ void CelerisVisualizer::display_debug_controls() {
     ImGui::Checkbox("Grid A* path", &m_guide.visible);
     ImGui::Checkbox("Unimpeded path and waypoints", &m_reference.visible);
     ImGui::Checkbox("LiDAR point map", &m_show_point_map);
+
+    ImGui::SeparatorText("Vehicle trajectory");
+    layer_control("Predicted (dashed, 3 s)", m_prediction, prediction_color);
+    layer_control("Travelled (solid)", m_travelled, travelled_color);
+    layer_control("Event points", m_events, event_color);
+    if (m_events.visible) {
+        ImGui::SliderFloat("Min spacing", &m_event_spacing, 0.0f, 30.0f, "%.0f px");
+        ImGui::SetItemTooltip("Set to 0 to draw every event timestamp, even if points overlap.");
+    }
 }

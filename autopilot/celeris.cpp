@@ -137,6 +137,10 @@ bool Celeris::has_vehicle_pose() const noexcept {
     return m_trajectory.has_pose();
 }
 
+const celeris::models::LiveVehicleTrajectory& Celeris::vehicle_trajectory() const noexcept {
+    return m_trajectory;
+}
+
 const Transform& Celeris::vehicle_transform() const noexcept {
     return m_trajectory.transform();
 }

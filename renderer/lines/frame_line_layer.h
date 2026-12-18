@@ -19,13 +19,24 @@
 */
 class FrameLineLayer : public SceneObject {
 public:
-    FrameLineLayer(VulkanEngine& engine, Mesh& mesh, SlotPassInstance& material, float width)
+    enum class PointShape { Square, Circle };
+
+    FrameLineLayer(
+        VulkanEngine& engine,
+        Mesh& mesh,
+        SlotPassInstance& material,
+        float width,
+        PointShape shape = PointShape::Square)
         :   m_engine(engine),
             m_batches(make_batches(engine)),
             m_uploaded(m_batches.size(), 0),
             m_cloud(engine, mesh, material, m_batches.front())
     {
-        m_cloud.set_material_data(LineMaterialData{glm::vec4(1.0f), width});
+        m_cloud.set_material_data(LineMaterialData{
+            glm::vec4(1.0f),
+            width,
+            shape == PointShape::Circle ? 1u : 0u
+        });
     }
 
     void begin_update(std::size_t count) {

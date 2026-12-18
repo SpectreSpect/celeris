@@ -49,6 +49,9 @@ public:
 
     bool has_vehicle_pose() const noexcept;
 
+    [[nodiscard]]
+    const celeris::models::LiveVehicleTrajectory& vehicle_trajectory() const noexcept;
+
     const Transform& vehicle_transform() const noexcept;
 
     float vehicle_speed() const noexcept;

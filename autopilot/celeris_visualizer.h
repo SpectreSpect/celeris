@@ -28,7 +28,7 @@ public:
 
     ~CelerisVisualizer() noexcept override;
 
-    void update();
+    void update(const glm::mat4& view_projection, glm::vec2 viewport);
 
     void display_debug_controls();
 
@@ -40,6 +40,10 @@ private:
 
     void update_route();
 
+    void update_trajectory();
+
+    void update_events(const glm::mat4& view_projection, glm::vec2 viewport);
+
     Celeris& m_celeris;
     GazelleNext& m_vehicle;
     Arrow m_start;
@@ -48,8 +52,14 @@ private:
     FrameLineLayer m_reference;
     FrameLineLayer m_route;
     FrameLineLayer m_waypoints;
+    FrameLineLayer m_prediction;
+    FrameLineLayer m_travelled;
+    FrameLineLayer m_events;
     PointCloud m_point_map;
     std::optional<std::uint64_t> m_path_generation;
+    std::optional<std::uint64_t> m_prediction_revision;
+    std::optional<std::uint64_t> m_history_revision;
+    float m_event_spacing = 13.0f;
     bool m_show_markers = true;
     bool m_show_point_map = false;
 };

@@ -472,7 +472,7 @@ target_link_libraries(dynamics_benchmark PRIVATE celeris_runtime)
 target_include_directories(dynamics_benchmark PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
 if(BUILD_TESTING)
-  foreach(model IN ITEMS trajectory assembly planet vehicle simulation live)
+  foreach(model IN ITEMS trajectory assembly planet vehicle simulation live line)
     add_executable(dynamics_${model}_test tests/dynamics/${model}_test.cpp)
     target_compile_features(dynamics_${model}_test PRIVATE cxx_std_20)
     target_include_directories(dynamics_${model}_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -480,6 +480,7 @@ if(BUILD_TESTING)
   endforeach()
   target_link_libraries(dynamics_vehicle_test PRIVATE celeris_runtime)
   target_link_libraries(dynamics_live_test PRIVATE celeris_runtime)
+  target_link_libraries(dynamics_line_test PRIVATE glm::glm)
   target_link_libraries(dynamics_simulation_test PRIVATE celeris_runtime)
 
   add_executable(perlin_terrain_test

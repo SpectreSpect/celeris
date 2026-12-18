@@ -7,10 +7,12 @@ layout(location = 2) in vec3 i_p1;
 layout(location = 3) in vec4 i_color;
 
 layout(location = 0) out vec4 v_color;
+layout(location = 1) out vec2 v_point_coord;
 
 struct MaterialData {
     vec4 color;
     float line_width_pixels;
+    uint round_points;
 };
 
 layout(std430, set = 0, binding = 0) readonly buffer MaterialBuffer {
@@ -77,4 +79,6 @@ void main()
 
     gl_Position = clip;
     v_color = i_color * material.color;
+    v_point_coord = material.round_points != 0u && all(equal(i_p0, i_p1))
+        ? vec2(end_sign, a_line_pos.y) : vec2(0.0);
 }

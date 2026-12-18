@@ -46,6 +46,10 @@ namespace {
         LiveVehicleTrajectory live(geometry, steering_limit);
         live.observe_imu(imu(epoch - 20ms, 1));
         require_trajectory(!live.has_pose(), "IMU invented a pose before the first scan");
+        require_trajectory(
+            live.history().empty() && live.prediction().empty(),
+            "Trajectory was visible before the first scan"
+        );
 
         Odometry scan;
         scan.timestamp_ns = epoch.count();
@@ -60,6 +64,10 @@ namespace {
             -7.0f + geometry.rear_axle_from_rear - geometry.lidar_from_rear
         };
         require_trajectory(live.has_pose(), "First scan did not anchor the trajectory");
+        require_trajectory(
+            live.history().size() == 1 && !live.history().front().applied_event,
+            "The initial state was marked as a discrete event"
+        );
         require_trajectory(live.steps() == 0, "Integrated from zero to the sensor epoch");
         require_trajectory(
             glm::distance(live.transform().position, axle) < 1e-5f,
@@ -77,7 +85,8 @@ namespace {
         LiveVehicleTrajectory ordered(geometry, steering_limit);
         LiveVehicleTrajectory delayed(geometry, steering_limit);
         const auto first = straight_scan(geometry, epoch, 0, 1);
-        const auto correction = straight_scan(geometry, epoch + 250ms, 20, 4);
+        auto correction = straight_scan(geometry, epoch + 250ms, 20, 4);
+        correction.position.y += 1.0f;
         ordered.correct_pose(first);
         delayed.correct_pose(first);
         ordered.correct_pose(correction);
@@ -92,6 +101,31 @@ namespace {
         require_trajectory(delayed.corrections() == 2, "Delayed scan was discarded");
         require_trajectory(delayed.state() != before, "Delayed scan left the old forecast in use");
         require_trajectory(delayed.state() == ordered.state(), "Result depends on delivery order");
+        require_trajectory(
+            delayed.history() == ordered.history() && delayed.prediction() == ordered.prediction(),
+            "Late correction left stale geometry"
+        );
+        std::size_t events = 0;
+        for (const auto& sample : delayed.history()) {
+            const auto time = sample.time.time_since_epoch() - epoch;
+            const float height = geometry.wheel_radius + (time < 250ms ? 0.0f : 1.0f);
+            require_trajectory(
+                std::abs(sample.position.y - height) < 1e-5f,
+                "Applied a height correction to the wrong part of the trace"
+            );
+            if (!sample.applied_event) {
+                continue;
+            }
+            ++events;
+            const double x = sample.position.x;
+            require_trajectory(
+                (time == 250ms && std::abs(x - 20) < 1e-5) ||
+                (time == 500ms && std::abs(x - 21) < 1e-5) ||
+                (time == 1500ms && std::abs(x - 26) < 1e-5),
+                "Marker does not show the post-event position"
+            );
+        }
+        require_trajectory(events == 3, "Missing or duplicated event timestamps after replay");
         // 0.25 s at 4 m/s, followed by 1 s accelerating from 4 to 6 m/s.
         require_trajectory(
             std::abs(delayed.state().position.x - 26) < 1e-5 &&
@@ -104,7 +138,16 @@ namespace {
         LiveVehicleTrajectory live(geometry, steering_limit);
         live.correct_pose(straight_scan(geometry, epoch, 0, 4));
         live.set_steering(0.3);
+        require_trajectory(
+            live.history().size() == 1 && live.history().front().applied_event,
+            "Steering at the initial time did not update its marker"
+        );
+        const auto forecast = live.prediction();
         live.observe_imu(imu(epoch + 1s));
+        require_trajectory(
+            forecast.size() == 31 && forecast[10] == live.transform().position,
+            "Turning prediction diverged from live dynamics"
+        );
 
         const auto wheelbase = geometry.front_axle_from_rear - geometry.rear_axle_from_rear;
         const double radius = wheelbase / std::tan(0.3);
@@ -123,6 +166,10 @@ namespace {
 
         live.reset();
         require_trajectory(
+            live.history().empty() && live.prediction().empty(),
+            "Reset left stale trajectory geometry"
+        );
+        require_trajectory(
             !live.has_pose() && live.corrections() == 0 && live.steps() == 0,
             "Reset left stale observations or cached dynamics"
         );
@@ -138,6 +185,39 @@ namespace {
         );
     }
 
+    void check_prediction(const VehicleGeometry& geometry) {
+        LiveVehicleTrajectory live(geometry, steering_limit);
+        live.correct_pose(straight_scan(geometry, epoch, 10, -2));
+        live.observe_imu(imu(epoch + 15ms, -1));
+        const auto state = live.state();
+        const auto revision = live.revision();
+        const auto steps = live.steps();
+        const auto points = live.prediction();
+        require_trajectory(
+            !points.empty() && points.front() == live.transform().position &&
+            std::abs(points.back().x - (10.0 - 0.03 - 6.0 - 4.5)) < 1e-5,
+            "Reverse prediction lost speed or acceleration"
+        );
+        require_trajectory(
+            live.state() == state && live.steps() == steps && live.revision() == revision &&
+            live.history().size() == 2 && live.history().back().position == points.front(),
+            "A preview affected the live trajectory"
+        );
+
+        live.observe_imu(imu(epoch + 3015ms));
+        require_trajectory(
+            live.transform().position == points.back() && live.revision() != revision,
+            "Off-grid prediction did not match the next live observation"
+        );
+        live.correct_pose(straight_scan(geometry, epoch + 10s, 50, 0));
+        const auto stopped = live.prediction();
+        require_trajectory(
+            live.history().size() == 1 && !live.history().front().applied_event &&
+            stopped.front() == stopped.back() && stopped.front() == live.transform().position,
+            "New session connected the old trace to a stationary vehicle"
+        );
+    }
+
     void check_history_window(const VehicleGeometry& geometry) {
         LiveVehicleTrajectory live(geometry, steering_limit);
         live.correct_pose(straight_scan(geometry, 0ns, 0, 1));
@@ -146,10 +226,12 @@ namespace {
         }
 
         const auto prediction = live.state();
+        const auto revision = live.revision();
         for (const auto time : {nanoseconds{1s}, 3s - 1ns}) {
             live.correct_pose(straight_scan(geometry, time, 80, 5));
             require_trajectory(
-                live.corrections() == 1 && live.state() == prediction,
+                live.corrections() == 1 && live.state() == prediction &&
+                live.revision() == revision,
                 "A scan older than the history window changed the prediction"
             );
         }
@@ -164,6 +246,19 @@ namespace {
             live.corrections() == 3 && std::abs(live.state().position.x - 24) < 1e-5,
             "Valid late correction was lost after trimming history"
         );
+        require_trajectory(
+            live.history().front().time.time_since_epoch() == 0s &&
+            live.history().back().position == live.transform().position,
+            "Rebase dropped the earlier trail or its corrected endpoint"
+        );
+        for (auto time = 7s; time <= 125s; time += 1s) {
+            live.observe_imu(imu(time));
+        }
+        require_trajectory(
+            live.history().front().time.time_since_epoch() == 5s &&
+            live.history().back().time.time_since_epoch() == 125s,
+            "Trace did not retain the last two minutes"
+        );
     }
 }
 
@@ -175,6 +270,7 @@ int main() {
         check_first_scan(geometry);
         check_late_scan(geometry);
         check_steering_and_reset(geometry);
+        check_prediction(geometry);
         check_history_window(geometry);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
