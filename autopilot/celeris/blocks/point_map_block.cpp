@@ -40,3 +40,11 @@ void PointMapBlock::insert(std::unique_ptr<LidarScan>& lidar_scan) {
         lidar_scan->normal_buffer()
     );
 }
+
+VoxelPointMap& PointMapBlock::point_map() noexcept {
+    return m_voxel_point_map;
+}
+
+void PointMapBlock::clear() {
+    m_voxel_map_reseter.reset(m_voxel_point_map);
+}

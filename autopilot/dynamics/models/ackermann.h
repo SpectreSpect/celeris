@@ -78,13 +78,19 @@ namespace celeris::models {
             bool operator==(const HeadingCorrection&) const = default;
         };
 
+        struct Steering {
+            double angle;
+
+            bool operator==(const Steering&) const = default;
+        };
+
         struct Velocity {
             double speed;
 
             bool operator==(const Velocity&) const = default;
         };
 
-        std::variant<Control, PoseCorrection, Velocity, HeadingCorrection> value;
+        std::variant<Control, PoseCorrection, Velocity, Steering, HeadingCorrection> value;
 
         bool operator==(const VehicleEvent&) const = default;
 
@@ -105,6 +111,11 @@ namespace celeris::models {
         [[nodiscard]]
         static VehicleEvent correct_heading(double heading) {
             return {HeadingCorrection{heading}};
+        }
+
+        [[nodiscard]]
+        static VehicleEvent steering(double angle) {
+            return {Steering{angle}};
         }
 
         [[nodiscard]]
@@ -138,6 +149,10 @@ namespace celeris::models {
                 if (!std::isfinite(angle->heading)) {
                     throw std::invalid_argument("Non-finite vehicle heading correction");
                 }
+            } else if (const auto* wheel = std::get_if<VehicleEvent::Steering>(&event.value)) {
+                if (!std::isfinite(wheel->angle)) {
+                    throw std::invalid_argument("Non-finite steering measurement");
+                }
             } else if (!std::isfinite(std::get<VehicleEvent::Velocity>(event.value).speed)) {
                 throw std::invalid_argument("Non-finite vehicle velocity");
             }
@@ -156,6 +171,10 @@ namespace celeris::models {
                 result.heading = pose->heading;
             } else if (const auto* angle = std::get_if<HeadingCorrection>(&event.value)) {
                 result.heading = angle->heading;
+            } else if (const auto* wheel = std::get_if<VehicleEvent::Steering>(&event.value)) {
+                result.steering_angle = wheel->angle;
+                result.steering_rate = 0.0;
+                result.steering_acceleration = 0.0;
             } else {
                 result.forward_velocity = std::get<VehicleEvent::Velocity>(event.value).speed;
             }

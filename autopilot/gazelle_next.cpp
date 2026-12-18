@@ -206,6 +206,13 @@ void GazelleNext::set_rear_axle_transform(const Transform& rear_axle_transform) 
     set_rear_axle_position(rear_axle_transform.position);
 }
 
+void GazelleNext::set_rear_axle_center_transform(const Transform& center) {
+    Transform contact = center;
+    const glm::vec3 offset(0.0f, m_vehicle_geometry.wheel_radius * center.scale.y, 0.0f);
+    contact.position -= glm::normalize(center.rotation) * offset;
+    set_rear_axle_transform(contact);
+}
+
 void GazelleNext::set_lidar_position(const glm::vec3& position) {
     transform.position = position - lidar_world_offset();
 }

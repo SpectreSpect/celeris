@@ -2,6 +2,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <deque>
+#include <memory>
+#include <optional>
+#include <vector>
 
 #include "../../../renderer/point_cloud/point_cloud_preprocessor.h"
 #include "../../sensors/steering_wheel/steering_angle_receiver.h"
@@ -12,10 +16,6 @@
 #include "../../odometry/odometry_estimator.h"
 #include "../../sensors/imu/imu_receiver.h"
 
-
-
-
-class PointCloudPreprocessor;
 class ManagerBundle;
 class PointMapBlock;
 class VulkanEngine;
@@ -44,15 +44,34 @@ public:
         VulkanEngine& engine,
         ManagerBundle& manager_bundle,
         VulkanQueue& compute_queue,
-        const Desc& desc
-    );
+        const Desc& desc);
+
+    ~SensorReceiverBlock();
 
     void start();
-    
+
+    void stop();
+
+    void reset_tracking();
+
+    struct Measurements {
+        std::vector<Odometry> imu;
+        std::optional<Odometry> fused_scan;
+        std::optional<float> steering;
+    };
+
+    // Valid until the next update or reset. Sensor timestamps are nanoseconds.
+    [[nodiscard]]
+    const Measurements& measurements() const noexcept;
+
+    void voxelize_map(PointMapBlock& map, VoxelGrid& grid);
+
     void start_imu_receiver();
+
     void start_lidar_scan_receiver();
+
     void start_steering_angle_receiver();
-    
+
     void update(PointMapBlock& point_map_block, VoxelGrid* voxel_grid);
 
     OdometryEstimator& odometry_estimator();
@@ -64,6 +83,7 @@ public:
     uint32_t processed_scan_count() const noexcept;
 
     bool has_lidar_transform();
+
     Transform* lidar_tranform();
 
 private:
@@ -74,10 +94,11 @@ private:
     PointCloudPreprocessor m_point_cloud_preprocessor;
     LidarScanReceiver m_lidar_scan_receiver;
     ImuReceiver m_imu_receiver;
-    SteeringAngleReceiver steering_angle_receiver;
+    SteeringAngleReceiver m_steering_angle_receiver;
     OdometryEstimator m_odometry_estimator;
     LidarScanDeskewer m_deskewer;
-
+    Measurements m_measurements;
+    std::deque<ImuMeasurement> m_pending_imu;
 
     std::unique_ptr<LidarScan> m_network_scan;
     std::deque<std::unique_ptr<LidarScan>> m_retired_network_scans;
@@ -89,5 +110,8 @@ private:
     void voxelize(VoxelGrid* voxel_grid, std::unique_ptr<LidarScan>& lidar_scan);
 
     void try_receive_and_process_imu();
+
     void try_receive_and_process_lidar_scan(PointMapBlock& point_map_block, VoxelGrid* voxel_grid);
+
+    void fuse_scan_odometry(const Odometry& prediction);
 };

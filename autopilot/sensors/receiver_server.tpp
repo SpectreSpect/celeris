@@ -56,6 +56,12 @@ void ReceiverServer<Message>::stop() {
     close_listen_socket();
 }
 
+template<class Message>
+void ReceiverServer<Message>::clear_pending_messages() {
+    std::lock_guard lock(m_msg_queue_mtx);
+    m_msg_queue.clear();
+}
+
 template<typename Message>
 bool ReceiverServer<Message>::try_pop_front(Message& message) {
     {

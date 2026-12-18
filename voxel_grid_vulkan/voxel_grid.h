@@ -295,6 +295,14 @@ public:
     [[nodiscard]]
     glm::dvec3 terrain_world_position(const Camera& camera) const noexcept;
 
+    /*
+        Return to an empty grid and discard pending voxel writes. The caller must
+        finish external GPU work and exclude concurrent use of the grid's buffers.
+        The reset finishes before return. Configuration, camera origin, registered
+        generators, callbacks and buffer handles are preserved.
+    */
+    void clear_map();
+
     void update(Window& window, Camera& camera);
     void set_voxels(VulkanCommandBuffer& command_buffer, const VulkanBuffer& voxel_write_list_src);
     void set_render_distance(float value);
@@ -457,9 +465,7 @@ private:
     VoxelGridBuffers create_buffers(
         const VulkanPhysicalDevice& physical_device,
         const VulkanDevice& device,
-        VulkanCommandBuffer& command_buffer,
-        VkMemoryPropertyFlags ssbo_memory_properties = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
-    );
+        VkMemoryPropertyFlags ssbo_memory_properties = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
 
     void insert_elements_to_voxel_write_list(
         VulkanCommandBuffer& command_buffer,
@@ -474,8 +480,9 @@ private:
     );
     void merge_voxel_write_lists(VulkanCommandBuffer& command_buffer, const VulkanBuffer& voxel_write_list_src, VulkanBuffer& voxel_write_list_dsc);
 
-    void world_init_gpu();
-    void init_mesh_pool();
+    void reset_map_queues(VulkanCommandBuffer& commands);
+
+    void reset_chunks(VulkanCommandBuffer& commands);
 
     void reset_mesh_pool(VulkanCommandBuffer& commands);
 

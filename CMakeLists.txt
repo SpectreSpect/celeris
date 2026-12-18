@@ -183,6 +183,7 @@ target_sources(${runtime_target} PRIVATE
   autopilot/sensors/steering_wheel/steering_angle_receiver.cpp
   autopilot/dynamics/ackermann_dynamics.cpp
   autopilot/dynamics/gazelle_simulation.cpp
+  autopilot/dynamics/live_vehicle_trajectory.cpp
   autopilot/gazelle_dynamics_view.cpp
   ui_elements/dynamics_panel.cpp
   autopilot/recorder/lidar_odometry_recorder.cpp
@@ -399,6 +400,11 @@ add_library(planner_path_metrics STATIC benchmarks/planner/path_metrics.cpp)
 target_compile_features(planner_path_metrics PUBLIC cxx_std_20)
 target_link_libraries(planner_path_metrics PUBLIC glm::glm)
 
+add_executable(planning_demo EXCLUDE_FROM_ALL benchmarks/planner/demo.cpp)
+target_link_libraries(planning_demo PRIVATE celeris_runtime)
+target_include_directories(planning_demo PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+add_dependencies(planning_demo app)
+
 add_executable(registration_benchmark EXCLUDE_FROM_ALL benchmarks/registration/main.cpp)
 target_link_libraries(registration_benchmark PRIVATE celeris_runtime)
 target_include_directories(registration_benchmark PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -452,7 +458,7 @@ if(CELERIS_BUILD_SMAC_BENCHMARK)
     else()
       set(celeris_ompl_runtime_path "${OMPL_LIBRARY_DIRS}")
     endif()
-    foreach(target IN ITEMS app planner_benchmark)
+    foreach(target IN ITEMS app planning_demo planner_benchmark)
       target_link_options(${target} PRIVATE "LINKER:--disable-new-dtags")
       if(ompl_FOUND)
         set_property(TARGET ${target} APPEND PROPERTY BUILD_RPATH "${celeris_ompl_runtime_path}")
@@ -466,13 +472,14 @@ target_link_libraries(dynamics_benchmark PRIVATE celeris_runtime)
 target_include_directories(dynamics_benchmark PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
 if(BUILD_TESTING)
-  foreach(model IN ITEMS trajectory assembly planet vehicle simulation)
+  foreach(model IN ITEMS trajectory assembly planet vehicle simulation live)
     add_executable(dynamics_${model}_test tests/dynamics/${model}_test.cpp)
     target_compile_features(dynamics_${model}_test PRIVATE cxx_std_20)
     target_include_directories(dynamics_${model}_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     add_test(NAME dynamics_${model} COMMAND dynamics_${model}_test)
   endforeach()
   target_link_libraries(dynamics_vehicle_test PRIVATE celeris_runtime)
+  target_link_libraries(dynamics_live_test PRIVATE celeris_runtime)
   target_link_libraries(dynamics_simulation_test PRIVATE celeris_runtime)
 
   add_executable(perlin_terrain_test

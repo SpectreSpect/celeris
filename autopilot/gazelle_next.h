@@ -51,6 +51,10 @@ public:
     void set_rear_axle_position(const glm::vec3& position);
     void set_rear_axle_rotation(const glm::quat& rotation);
     void set_rear_axle_transform(const Transform& rear_axle_transform);
+
+    // The origin is midway between wheel centres, one radius above the contact plane.
+    void set_rear_axle_center_transform(const Transform& center);
+
     void set_lidar_position(const glm::vec3& position);
     void set_lidar_rotation(const glm::quat& rotation);
     void set_lidar_transform(const Transform& lidar_transform);

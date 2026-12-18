@@ -9,22 +9,13 @@
 #include <utility>
 #include <vector>
 
-#include "arrow.h"
-#include "../renderer/lines/line_cloud.h"
-#include "../renderer/lines/line_instance.h"
-#include "../renderer/material_data_types.h"
+#include "route_style.h"
+#include "../renderer/lines/frame_line_layer.h"
 #include "../renderer/static_mesh_data.h"
 
 namespace {
     constexpr glm::vec4 explored(0.004f, 0.004f, 0.004f, 1.0f);
     constexpr glm::vec4 blocked(1.0f, 0.78f, 0.008f, 1.0f);
-    constexpr glm::vec4 forward(1.0f, 0.016f, 0.012f, 1.0f);
-    constexpr glm::vec4 reverse(0.016f, 0.11f, 1.0f, 1.0f);
-    constexpr glm::vec4 lime(0.31f, 1.0f, 0.012f, 1.0f);
-    constexpr glm::vec4 cyan(0.02f, 0.70f, 1.0f, 1.0f);
-    constexpr glm::vec4 waypoint_color(0.42f, 0.93f, 1.0f, 1.0f);
-    constexpr glm::vec4 start_color(0.119f, 0.580f, 1.0f, 1.0f);
-    constexpr glm::vec4 goal_color(1.0f, 0.247f, 0.009f, 1.0f);
 
     glm::vec2 horizontal(glm::vec3 point) {
         return {point.x, point.z};
@@ -100,11 +91,12 @@ namespace {
             return height(glm::ivec2(glm::floor(cell_position(local))));
         }
 
+        template<class Lines>
         void project(
             const Segment& segment,
             float lift,
             glm::vec4 color,
-            std::vector<LineInstance>& lines)
+            Lines& lines)
         {
             if (segment.from == segment.to) {
                 return;
@@ -171,42 +163,23 @@ namespace {
         std::unordered_map<std::uint64_t, float> m_heights;
     };
 
-    std::vector<InstanceBatch> make_batches(VulkanEngine& engine) {
-        std::vector<InstanceBatch> batches;
-        batches.reserve(engine.num_frames_in_flight());
-        for (std::size_t i = 0; i < engine.num_frames_in_flight(); ++i) {
-            batches.emplace_back(engine, 1, sizeof(LineInstance));
-        }
-        return batches;
-    }
-
-    class Layer {
+    class Layer : public FrameLineLayer {
     public:
         Layer(VulkanEngine& engine, Mesh& mesh, SlotPassInstance& material, float width, float lift)
-            :   m_lift(lift),
-                m_batches(make_batches(engine)),
-                m_uploaded(m_batches.size(), 0),
-                cloud(engine, mesh, material, m_batches.front())
-        {
-            cloud.set_material_data(LineMaterialData{glm::vec4(1.0f), width});
-        }
-
-        void begin_update(std::size_t count) {
-            m_lines.clear();
-            m_lines.reserve(count);
-            std::fill(m_uploaded.begin(), m_uploaded.end(), 0);
-        }
+            :   FrameLineLayer(engine, mesh, material, width),
+                m_lift(lift)
+        {}
 
         void append(Ground& ground, std::span<const Segment> segments, glm::vec4 color) {
             for (const auto& segment : segments) {
-                ground.project(segment, m_lift, color, m_lines);
+                ground.project(segment, m_lift, color, *this);
             }
         }
 
         void set_polyline(Ground& ground, std::span<const glm::vec2> points, glm::vec4 color) {
             begin_update(points.size());
             for (std::size_t i = 1; i < points.size(); ++i) {
-                ground.project({points[i - 1], points[i]}, m_lift, color, m_lines);
+                ground.project({points[i - 1], points[i]}, m_lift, color, *this);
             }
         }
 
@@ -215,58 +188,18 @@ namespace {
             for (const auto& point : points) {
                 const auto center = at_height(point, ground.height_at(point) + m_lift);
                 // The line shader's square caps turn a zero-length segment into a screen-space dot.
-                m_lines.push_back({center, center, color});
+                push_back({center, center, color});
             }
-        }
-
-        void select_frame(std::size_t frame) {
-            auto& buffer = m_batches[frame].buffer();
-            auto& uploaded = m_uploaded[frame];
-            if (m_lines.size() > std::numeric_limits<std::uint32_t>::max()) {
-                throw std::length_error("Too many path overlay line instances");
-            }
-            const VkDeviceSize bytes = m_lines.size() * sizeof(LineInstance);
-            if (bytes > buffer.size()) {
-                buffer.ensure_capacity(std::max(bytes, buffer.size() + buffer.size() / 2));
-                uploaded = 0;
-            }
-            if (uploaded < m_lines.size()) {
-                // This frame's fence has signalled. Other frame buffers may still be in use.
-                const auto tail = std::span<const LineInstance>(m_lines).subspan(uploaded);
-                buffer.upload(tail, uploaded * sizeof(LineInstance));
-                uploaded = m_lines.size();
-            }
-            cloud.set_instance_view(InstanceBufferView(
-                buffer,
-                static_cast<std::uint32_t>(m_lines.size()),
-                sizeof(LineInstance)
-            ));
         }
 
     private:
         float m_lift;
-        std::vector<InstanceBatch> m_batches;
-        std::vector<std::size_t> m_uploaded;
-        std::vector<LineInstance> m_lines;
-
-    public:
-        LineCloud cloud;
     };
 
     class Marker {
     public:
         Marker(VulkanEngine& engine, Mesh& mesh, SlotPassInstance& material, glm::vec4 color)
-            :   arrow(
-                    engine,
-                    mesh,
-                    material,
-                    color,
-                    3.5f,
-                    4.5f,
-                    glm::vec3(0),
-                    glm::vec3(1, 0, 0),
-                    1.15f,
-                    glm::radians(32.0f))
+            :   arrow(route_style::make_marker(engine, mesh, material, color))
         {
             arrow.visible = false;
         }
@@ -316,25 +249,24 @@ namespace {
 
 struct TerrainRouteOverlay::State {
     State(VulkanEngine& owner, Mesh& mesh, SlotPassInstance& material, glm::vec3 size)
-        :   engine(owner),
-            voxel(size),
+        :   voxel(size),
             trace(owner, mesh, material, 1.6f, 0.09f),
             guide(owner, mesh, material, 8.5f, 0.16f),
             reference(owner, mesh, material, 5.5f, 0.19f),
             route(owner, mesh, material, 3.5f, 0.23f),
             waypoints(owner, mesh, material, 9.0f, 0.30f),
-            start(owner, mesh, material, start_color),
-            goal(owner, mesh, material, goal_color)
+            start(owner, mesh, material, route_style::start_color),
+            goal(owner, mesh, material, route_style::goal_color)
     {
         if (!(voxel.x > 0 && voxel.y > 0 && voxel.z > 0) ||
             !std::isfinite(voxel.x) || !std::isfinite(voxel.y) || !std::isfinite(voxel.z)) {
             throw std::invalid_argument("Path overlay needs positive finite voxel dimensions");
         }
-        paths.add_child(trace.cloud);
-        paths.add_child(guide.cloud);
-        paths.add_child(reference.cloud);
-        paths.add_child(route.cloud);
-        paths.add_child(waypoints.cloud);
+        paths.add_child(trace);
+        paths.add_child(guide);
+        paths.add_child(reference);
+        paths.add_child(route);
+        paths.add_child(waypoints);
     }
 
     Ground& ground() {
@@ -354,11 +286,11 @@ struct TerrainRouteOverlay::State {
     void reproject_reference() {
         auto& surface = ground();
         if (segments.connect_waypoints) {
-            reference.set_polyline(surface, segments.waypoints, cyan);
+            reference.set_polyline(surface, segments.waypoints, route_style::reference_color);
         } else {
             reference.begin_update(0);
         }
-        waypoints.set_points(surface, segments.waypoints, waypoint_color);
+        waypoints.set_points(surface, segments.waypoints, route_style::waypoint_color);
     }
 
     void reproject() {
@@ -368,11 +300,11 @@ struct TerrainRouteOverlay::State {
         trace.append(surface, segments.explored, explored);
 
         guide.begin_update(segments.guide.size());
-        guide.append(surface, segments.guide, lime);
+        guide.append(surface, segments.guide, route_style::guide_color);
 
         route.begin_update(segments.forward.size() + segments.reverse.size());
-        route.append(surface, segments.forward, forward);
-        route.append(surface, segments.reverse, reverse);
+        route.append(surface, segments.forward, route_style::forward_color);
+        route.append(surface, segments.reverse, route_style::reverse_color);
         reproject_reference();
     }
 
@@ -382,7 +314,6 @@ struct TerrainRouteOverlay::State {
         goal.refresh(settings, voxel, render_origin);
     }
 
-    VulkanEngine& engine;
     glm::vec3 voxel;
     terrain::Settings settings;
     glm::dvec2 request_origin{};
@@ -484,7 +415,7 @@ void TerrainRouteOverlay::set_guide_path(std::span<const glm::ivec3> path) {
     auto& guide = m_state->segments.guide;
     assign_guide(guide, path, m_state->voxel);
     m_state->guide.begin_update(guide.size());
-    m_state->guide.append(m_state->ground(), guide, lime);
+    m_state->guide.append(m_state->ground(), guide, route_style::guide_color);
 }
 
 void TerrainRouteOverlay::set_reference_waypoints(
@@ -551,13 +482,4 @@ void TerrainRouteOverlay::clear_result() {
     m_state->route.begin_update(0);
     m_state->waypoints.begin_update(0);
     m_state->cached_ground.reset();
-}
-
-void TerrainRouteOverlay::render(Renderer&, VulkanCommandBuffer&, const glm::mat4&) {
-    const auto frame = m_state->engine.current_frame();
-    m_state->trace.select_frame(frame);
-    m_state->guide.select_frame(frame);
-    m_state->reference.select_frame(frame);
-    m_state->route.select_frame(frame);
-    m_state->waypoints.select_frame(frame);
 }

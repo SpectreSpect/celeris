@@ -22,13 +22,19 @@ SensorReceiverBlock::SensorReceiverBlock(
             manager_bundle,
             m_point_cloud_preprocessor,
             desc.lidar_port,
-            desc.lidar_queue_capacity),
+            desc.lidar_queue_capacity
+        ),
         m_imu_receiver(desc.imu_port, desc.imu_queue_capacity),
-        steering_angle_receiver(desc.steering_port, desc.steering_queue_capacity),
+        m_steering_angle_receiver(desc.steering_port, desc.steering_queue_capacity),
         m_deskewer(m_odometry_estimator),
         m_voxel_write_list(VulkanBuffer::create_host_visible_storage_buffer(
-            engine, 
-            sizeof(uint32_t) * 4 + sizeof(VoxelWriteGPU) * desc.max_voxel_writes)) {
+            engine,
+            sizeof(uint32_t) * 4 + sizeof(VoxelWriteGPU) * desc.max_voxel_writes
+        ))
+{}
+
+SensorReceiverBlock::~SensorReceiverBlock() {
+    stop();
 }
 
 void SensorReceiverBlock::start_imu_receiver() {
@@ -40,7 +46,7 @@ void SensorReceiverBlock::start_lidar_scan_receiver() {
 }
 
 void SensorReceiverBlock::start_steering_angle_receiver() {
-    steering_angle_receiver.start();
+    m_steering_angle_receiver.start();
 }
 
 void SensorReceiverBlock::start() {
@@ -49,16 +55,56 @@ void SensorReceiverBlock::start() {
     start_steering_angle_receiver();
 }
 
+void SensorReceiverBlock::stop() {
+    m_lidar_scan_receiver.stop();
+    m_imu_receiver.stop();
+    m_steering_angle_receiver.stop();
+}
+
+void SensorReceiverBlock::reset_tracking() {
+    m_odometry_estimator.clear_history();
+    m_pending_imu.clear();
+    m_measurements = {};
+    m_network_scan.reset();
+    m_retired_network_scans.clear();
+    m_processed_imu_count = 0;
+    m_received_scan_count = 0;
+
+    m_lidar_scan_receiver.clear_pending_messages();
+    m_imu_receiver.clear_pending_messages();
+    m_steering_angle_receiver.clear_pending_messages();
+}
+
+const SensorReceiverBlock::Measurements& SensorReceiverBlock::measurements() const noexcept {
+    return m_measurements;
+}
+
+void SensorReceiverBlock::voxelize_map(PointMapBlock& map, VoxelGrid& grid) {
+    auto& points = map.point_map();
+    grid.voxelize_point_cloud(
+        *m_engine,
+        points.map_point_buffer,
+        points.map_normal_buffer,
+        points.map_point_count(),
+        m_voxel_write_list,
+        m_desc.max_voxel_writes
+    );
+}
+
 void SensorReceiverBlock::update(PointMapBlock& point_map_block, VoxelGrid* voxel_grid) {
-    LOG_METHOD();
+    m_measurements.imu.clear();
+    m_measurements.fused_scan.reset();
+    m_measurements.steering.reset();
 
     try_receive_and_process_imu();
-    if (!m_odometry_estimator.is_gravity_calibration_underway())
+    if (!m_odometry_estimator.is_gravity_calibration_underway()) {
         try_receive_and_process_lidar_scan(point_map_block, voxel_grid);
-    
-    float steering_angle = 0;
-    if (steering_angle_receiver.try_pop_back(steering_angle))
-        logger().log() << "Steering angle: " << std::to_string(steering_angle) << "\n";
+    }
+
+    float steering_angle;
+    while (m_steering_angle_receiver.try_pop_front(steering_angle)) {
+        m_measurements.steering = steering_angle;
+    }
 }
 
 OdometryEstimator& SensorReceiverBlock::odometry_estimator() {
@@ -78,14 +124,15 @@ bool SensorReceiverBlock::has_lidar_transform() {
 }
 
 Transform* SensorReceiverBlock::lidar_tranform() {
-    if (!m_network_scan)
+    if (!m_network_scan) {
         return nullptr;
+    }
     return &m_network_scan->point_cloud().transform;
 }
 
 void SensorReceiverBlock::voxelize(
-    VoxelGrid* voxel_grid, 
-    std::unique_ptr<LidarScan>& lidar_scan) 
+    VoxelGrid* voxel_grid,
+    std::unique_ptr<LidarScan>& lidar_scan)
 {
     logger().check(voxel_grid, "Voxel grid was null");
 
@@ -104,56 +151,76 @@ void SensorReceiverBlock::try_receive_and_process_imu() {
     ImuMeasurement imu_message{};
     while (m_imu_receiver.try_pop_front(imu_message)) {
         m_odometry_estimator.submit_imu(imu_message);
+        const auto odometry = m_odometry_estimator.get_latest_odometry();
+        if (odometry.sensor_type != TYPE_IMU || odometry.timestamp_ns != imu_message.timestamp) {
+            continue;
+        }
+
+        m_measurements.imu.push_back(odometry);
+        m_pending_imu.push_back(imu_message);
+        if (m_pending_imu.size() > m_desc.imu_queue_capacity) {
+            m_pending_imu.pop_front();
+        }
         ++m_processed_imu_count;
     }
 }
 
-void SensorReceiverBlock::try_receive_and_process_lidar_scan(PointMapBlock& point_map_block, VoxelGrid* voxel_grid) {
-    LOG_METHOD();
-
-    logger().check(m_engine, "Engine was null");
-    // logger().check(voxel_grid, "Voxel grid was null");
-
-    LidarMessage lidar_message;
-    if (!m_lidar_scan_receiver.try_pop_front(lidar_message))
+void SensorReceiverBlock::try_receive_and_process_lidar_scan(
+    PointMapBlock& point_map_block,
+    VoxelGrid* voxel_grid)
+{
+    LidarMessage message;
+    if (!m_lidar_scan_receiver.try_pop_front(message)) {
         return;
+    }
 
-    Odometry lidar_msg_odometry;
-    if (m_odometry_estimator.interpolate_odometry(lidar_message.scan_timestamp, lidar_msg_odometry))
-        m_deskewer.deskew(lidar_message, lidar_msg_odometry);
-    
-    std::unique_ptr<LidarScan> scan = m_lidar_scan_receiver.try_get_lidar_scan_from_lidar_msg(lidar_message);
-    if (!scan)
+    Odometry scan_odometry;
+    if (m_odometry_estimator.interpolate_odometry(message.scan_timestamp, scan_odometry)) {
+        m_deskewer.deskew(message, scan_odometry);
+    }
+
+    auto scan = m_lidar_scan_receiver.try_get_lidar_scan_from_lidar_msg(message);
+    if (!scan) {
         return;
+    }
 
-    if (m_network_scan)
+    if (m_network_scan) {
         m_retired_network_scans.push_back(std::move(m_network_scan));
+    }
     m_network_scan = std::move(scan);
-    
-    while (m_retired_network_scans.size() > m_engine->num_frames_in_flight())
+    while (m_retired_network_scans.size() > m_engine->num_frames_in_flight()) {
         m_retired_network_scans.pop_front();
+    }
 
-    Odometry closest_prev_odometry{};
-    if (!m_odometry_estimator.get_closest_prev_odometry(m_network_scan->timestamp(), closest_prev_odometry))
-        closest_prev_odometry.timestamp_ns = m_network_scan->timestamp();
+    Odometry prediction{};
+    const auto timestamp = m_network_scan->timestamp();
+    if (!m_odometry_estimator.get_closest_prev_odometry(timestamp, prediction)) {
+        prediction.timestamp_ns = timestamp;
+    }
 
-    m_network_scan->point_cloud().transform.position = closest_prev_odometry.position;
-    m_network_scan->point_cloud().transform.rotation = closest_prev_odometry.orientation;
-
+    auto& transform = m_network_scan->point_cloud().transform;
+    transform.position = prediction.position;
+    transform.rotation = prediction.orientation;
     point_map_block.fit(m_network_scan);
-
-    Odometry last_lidar_odometry{};
-    m_odometry_estimator.get_last_lidar_odometry(last_lidar_odometry);
-
-    m_odometry_estimator.submit_lidar_imu_fusion(
-        *m_network_scan, 
-        closest_prev_odometry, 
-        last_lidar_odometry
-    );
-
+    fuse_scan_odometry(prediction);
     point_map_block.insert(m_network_scan);
-
     voxelize(voxel_grid, m_network_scan);
+    ++m_received_scan_count;
+}
 
-    m_received_scan_count++;
+void SensorReceiverBlock::fuse_scan_odometry(const Odometry& prediction) {
+    Odometry previous_scan{};
+    m_odometry_estimator.get_last_lidar_odometry(previous_scan);
+    m_odometry_estimator.submit_lidar_imu_fusion(*m_network_scan, prediction, previous_scan);
+    const auto fused = m_odometry_estimator.get_latest_odometry();
+    m_measurements.fused_scan = fused;
+
+    // Fusion replaces the inertial suffix. Rebuild it for the next deskew and
+    // GICP seed without reporting the same IMU measurements to clients twice.
+    while (!m_pending_imu.empty() && m_pending_imu.front().timestamp <= fused.timestamp_ns) {
+        m_pending_imu.pop_front();
+    }
+    for (const auto& imu : m_pending_imu) {
+        m_odometry_estimator.submit_imu(imu);
+    }
 }

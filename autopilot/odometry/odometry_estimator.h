@@ -22,6 +22,8 @@ public:
     void gravity_calibration_step(const ImuMeasurement& imu_measurement);
     void set_gravity(glm::vec3 gravity);
 
+    void clear_history();
+
     Odometry get_latest_odometry();
 
     void submit_imu(const ImuMeasurement& imu_measurement);

@@ -31,6 +31,10 @@ public:
     void fit(std::unique_ptr<LidarScan>& lidar_scan);
     void insert(std::unique_ptr<LidarScan>& lidar_scan);
 
+    VoxelPointMap& point_map() noexcept;
+
+    void clear();
+
 private:
     Desc m_desc;
 

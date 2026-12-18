@@ -107,7 +107,7 @@ VoxelGrid::VoxelGrid(
         m_queue(&queue),
         m_params(create_params(desc)),
         m_pass_instances(create_pass_instances(device, compute_pass_manager)),
-        m_buffers(create_buffers(physical_device, device, m_command_buffer, ssbo_memory_properties)),
+        m_buffers(create_buffers(physical_device, device, ssbo_memory_properties)),
         m_mesh_view(
             m_buffers.global_vertex_buffer.get_view(),
             m_buffers.global_index_buffer.get_view(),
@@ -130,8 +130,7 @@ VoxelGrid::VoxelGrid(
     reset.set_storage_buffer(3, m_buffers.ib_mesh_allocator_buffers.free_nodes_list);
     reset.set_storage_buffer(4, m_buffers.ib_mesh_allocator_buffers.returned_nodes_list);
 
-    world_init_gpu();
-    init_mesh_pool();
+    clear_map();
 
     add_child(m_render_object);
 }
@@ -1064,8 +1063,7 @@ VoxelGrid::VoxelGridPassInstances VoxelGrid::create_pass_instances(VulkanDevice&
 VoxelGrid::VoxelGridBuffers VoxelGrid::create_buffers(
     const VulkanPhysicalDevice& physical_device,
     const VulkanDevice& device,
-    VulkanCommandBuffer& command_buffer,
-    VkMemoryPropertyFlags ssbo_memory_properties) 
+    VkMemoryPropertyFlags ssbo_memory_properties)
 {
     LOG_METHOD();
     
@@ -1216,35 +1214,6 @@ VoxelGrid::VoxelGridBuffers VoxelGrid::create_buffers(
         ssbo_memory_properties
     );
 
-    {
-        auto scope = m_command_buffer.begin_scope();
-
-        local_voxel_write_list.fill(m_command_buffer, 0u);
-        voxel_write_list.fill(m_command_buffer, 0u);
-        unique_voxel_write_list.fill(m_command_buffer, 0u);
-        voxel_write_unique_table.fill(m_command_buffer, 0u);
-        vb_returned_nodes_list.fill(m_command_buffer, 0u);
-        ib_returned_nodes_list.fill(m_command_buffer, 0u);
-
-        BucketHead bucket_head;
-        bucket_head.id = INVALID_ID;
-        bucket_head.count = 0;
-        bucket_heads.fill(m_command_buffer, m_pass_instances.fill_buffer_pw, bucket_head, bucket_heads_size);
-
-        bucket_next.fill(m_command_buffer, INVALID_ID);
-        evicted_chunks_list.fill(m_command_buffer, 0u);
-        debug_counter.fill(m_command_buffer, 0u);
-
-        allocation_retry_list.fill(m_command_buffer, 0u, sizeof(uint32_t));
-        allocation_retry_list_additional.fill(m_command_buffer, 0u, sizeof(uint32_t));
-
-        // memory_barrier здесь не нужен, так как мы сразу делаем submit...
-        // Хотя может быть и нужен :/...
-        // На самом деле всё и так вроде работает, но по логике возможно и нужно...
-        // Нужно будет поразмыслить над этим...
-    }
-    submit_compute_commands();
-    
     return VoxelGridBuffers {
         .chunk_hash_table = VulkanBuffer(
             physical_device,
@@ -1887,42 +1856,88 @@ void VoxelGrid::add_next_to_update_submit_callbacks(std::function<void(VoxelGrid
     m_next_to_update_submit_callbacks.push_back(callback);
 }
 
-void VoxelGrid::world_init_gpu() {
-    LOG_METHOD();
-
+void VoxelGrid::clear_map() {
+    std::lock_guard lock(m_compute_mutex);
     {
         auto scope = m_command_buffer.begin_scope();
+        reset_map_queues(m_command_buffer);
+        reset_chunks(m_command_buffer);
+        reset_mesh_pool(m_command_buffer);
 
-        m_buffers.voxels.fill(m_command_buffer, 0u);
-        m_buffers.voxels.transfer_write_to_compute_read_write_barrier(m_command_buffer);
-
-        m_pass_instances.world_init_pi.set_storage_buffer(0, m_buffers.chunk_hash_table);
-        m_pass_instances.world_init_pi.set_storage_buffer(1, m_buffers.free_list);
-        m_pass_instances.world_init_pi.set_storage_buffer(2, m_buffers.mesh_buffers_status);
-        m_pass_instances.world_init_pi.set_storage_buffer(3, m_buffers.chunk_meta);
-        m_pass_instances.world_init_pi.set_storage_buffer(4, m_buffers.enqueued);
-        m_pass_instances.world_init_pi.set_storage_buffer(5, m_buffers.dirty_list);
-        m_pass_instances.world_init_pi.set_storage_buffer(6, m_buffers.voxel_write_list);
-        m_pass_instances.world_init_pi.set_storage_buffer(7, m_buffers.indirect_cmds);
-        m_pass_instances.world_init_pi.set_storage_buffer(8, m_buffers.failed_dirty_list);
-        m_pass_instances.world_init_pi.set_storage_buffer(9, m_buffers.to_inflate_list);
-
-        m_pass_instances.world_init_pi.bind(m_command_buffer);
-
-        m_pass_instances.world_init_pi.push_constants(m_command_buffer, WorldInitPushConstants{
-            .u_chunk_hash_table_size = m_params.chunk_hash_table_size,
-            .u_max_chunks = m_params.count_active_chunks
-        });
-
-        uint32_t max_items = std::max(m_params.chunk_hash_table_size, m_params.count_active_chunks);
-        uint32_t groups_x = math_utils::div_up_u32(max_items, 256u);
-        m_command_buffer.dispatch(groups_x, 1, 1);
-
-        m_buffers.chunk_hash_table.memory_barrier_compute_write_to_compute_write_read(m_command_buffer);
-        m_buffers.free_list.memory_barrier_compute_write_to_compute_write_read(m_command_buffer);
+        // Publish the empty world to sensor uploads, compute passes and indirect drawing.
+        const VkMemoryBarrier barrier{
+            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT |
+                VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT
+        };
+        vkCmdPipelineBarrier(
+            m_command_buffer.handle(),
+            VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT |
+                VK_PIPELINE_STAGE_TRANSFER_BIT,
+            0,
+            1,
+            &barrier,
+            0,
+            nullptr,
+            0,
+            nullptr
+        );
     }
-
     submit_compute_commands();
+
+    m_regeneration_requested = false;
+    m_terrain_region.reset();
+    m_terrain_noise_origins_valid = false;
+    m_uploaded_pillar_count.reset();
+    m_terrain_view_projection = glm::mat4(0.0f);
+}
+
+void VoxelGrid::reset_map_queues(VulkanCommandBuffer& commands) {
+    // Queues are counted. Old payloads cannot be read after their counters are cleared.
+    m_buffers.local_voxel_write_list.fill(commands, 0u, sizeof(uint32_t));
+    m_buffers.unique_voxel_write_list.fill(commands, 0u, sizeof(uint32_t));
+    m_buffers.voxel_write_unique_table.fill(commands, 0u);
+    m_buffers.load_list.fill(commands, 0u, sizeof(uint32_t));
+
+    reset_heads(commands);
+    m_buffers.bucket_next.fill(commands, INVALID_ID);
+    m_buffers.evicted_chunks_list.fill(commands, 0u, sizeof(uint32_t));
+    m_buffers.allocation_retry_list.fill(commands, 0u, sizeof(uint32_t));
+    m_buffers.allocation_retry_list_additional.fill(commands, 0u, sizeof(uint32_t));
+    m_buffers.active_splitters.fill(commands, 0u);
+    m_buffers.debug_counter.fill(commands, 0u);
+
+    for (auto* pool : {&m_buffers.vb_mesh_allocator_buffers, &m_buffers.ib_mesh_allocator_buffers}) {
+        pool->returned_nodes_list.fill(commands, 0u, sizeof(uint32_t));
+        pool->returned_nodes_list.transfer_write_to_compute_read_write_barrier(commands);
+    }
+}
+
+void VoxelGrid::reset_chunks(VulkanCommandBuffer& commands) {
+    // This also discards inflation stored in the voxel flags, including chunk boundaries.
+    m_buffers.voxels.fill(commands, 0u);
+
+    auto& pass = m_pass_instances.world_init_pi;
+    pass.set_storage_buffer(0, m_buffers.chunk_hash_table);
+    pass.set_storage_buffer(1, m_buffers.free_list);
+    pass.set_storage_buffer(2, m_buffers.mesh_buffers_status);
+    pass.set_storage_buffer(3, m_buffers.chunk_meta);
+    pass.set_storage_buffer(4, m_buffers.enqueued);
+    pass.set_storage_buffer(5, m_buffers.dirty_list);
+    pass.set_storage_buffer(6, m_buffers.voxel_write_list);
+    pass.set_storage_buffer(7, m_buffers.indirect_cmds);
+    pass.set_storage_buffer(8, m_buffers.failed_dirty_list);
+    pass.set_storage_buffer(9, m_buffers.to_inflate_list);
+    pass.bind(commands);
+    pass.push_constants(commands, WorldInitPushConstants{
+        .u_chunk_hash_table_size = m_params.chunk_hash_table_size,
+        .u_max_chunks = m_params.count_active_chunks
+    });
+
+    const auto count = std::max(m_params.chunk_hash_table_size, m_params.count_active_chunks);
+    commands.dispatch(math_utils::div_up_u32(count, 256u), 1, 1);
 }
 
 namespace {
@@ -1946,14 +1961,6 @@ namespace {
         pass.set_storage_buffer(first_binding + 3, buffers.free_nodes_list);
         pass.set_storage_buffer(first_binding + 4, buffers.returned_nodes_list);
     }
-}
-
-void VoxelGrid::init_mesh_pool() {
-    {
-        auto scope = m_command_buffer.begin_scope();
-        reset_mesh_pool(m_command_buffer);
-    }
-    submit_compute_commands();
 }
 
 void VoxelGrid::reset_mesh_pool(VulkanCommandBuffer& commands) {

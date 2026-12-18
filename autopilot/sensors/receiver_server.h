@@ -32,6 +32,8 @@ public:
     // Must be called from the owning thread, never the receiver thread.
     void stop();
 
+    void clear_pending_messages();
+
     bool try_pop_front(Message& message);
     bool try_pop_back(Message& message);
 

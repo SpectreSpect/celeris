@@ -95,11 +95,6 @@ public:
 
     void clear_result();
 
-    void render(
-        Renderer& renderer,
-        VulkanCommandBuffer& command_buffer,
-        const glm::mat4& world_transform) override;
-
 private:
     struct State;
     std::unique_ptr<State> m_state;

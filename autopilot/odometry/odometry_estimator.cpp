@@ -46,6 +46,10 @@ void OdometryEstimator::set_gravity(glm::vec3 gravity) {
     m_gravity = gravity;
 }
 
+void OdometryEstimator::clear_history() {
+    m_history.clear();
+}
+
 Odometry OdometryEstimator::get_latest_odometry() {
     if (m_history.empty())
         return Odometry{};

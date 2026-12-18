@@ -3,18 +3,11 @@
 #include <optional>
 #include <vector>
 
-#include "hybrid_dynamical_system.h"
-#include "models/ackermann.h"
+#include "gazelle_system.h"
 
 struct VehicleGeometry;
 
 namespace celeris::models {
-    using GazelleSystem = HybridDynamicalSystem<
-        VehicleState,
-        VehicleEvent,
-        AckermannFlow,
-        VehicleTransition>;
-
     [[nodiscard]]
     GazelleSystem make_gazelle_system(const VehicleGeometry& geometry, bool cache_enabled);
 

@@ -528,6 +528,55 @@ namespace {
         );
     }
 
+    void check_map_reset() {
+        auto desc = terrain_test::test_grid_desc();
+        desc.terrain_footprint_inflation = true;
+        desc.inflation_size = 2;
+        desc.car_height_voxels = 6;
+        VoxelGridFixture fixture(desc, terrain_test::host_memory);
+        auto& grid = fixture.grid();
+        auto& buffers = grid.buffers();
+        Camera camera({0, 4, 0});
+        camera.front = glm::normalize(glm::vec3(0, -1, -0.25f));
+        constexpr std::array pillars{terrain::Pillar{-1, -1, 3}};
+
+        struct SensorWrite {
+            glm::uvec4 header;
+            VoxelWriteGPU voxel;
+        };
+        const SensorWrite hit{
+            {1, 0, 0, 0},
+            {{5, 1, 5, 0}, VoxelDataGPU(1, VOXEL_VISABILITY_FLAG_BIT, 0xFFFFFFFFu), 0, 0}
+        };
+        for (int repeat = 0; repeat < 2; ++repeat) {
+            grid.update_flat_terrain(fixture.window(), camera, pillars);
+            check_flat_pillar(grid, camera, pillars.front());
+            require(grid.read_chunk({0, 0, 0}).voxel(1, 0, 1).is_inflated(), "Missing halo");
+            require(buffers.indirect_cmds.read_scalar<uint32_t>() > 0, "No mesh after reload");
+            grid.local_voxel_write_list().upload_scalar(hit);
+
+            grid.clear_map();
+            require(read_resident_slots(grid).empty(), "Old chunks survived map reset");
+            require(
+                buffers.free_list.read_scalar<uint32_t>() == desc.count_active_chunks,
+                "Map reset did not return every slot"
+            );
+            require(buffers.indirect_cmds.read_scalar<uint32_t>() == 0, "Stale draw commands");
+            require(buffers.load_list.read_scalar<uint32_t>() == 0, "Stale load requests");
+            require(buffers.dirty_list.read_scalar<uint32_t>() == 0, "Stale mesh requests");
+            require(buffers.to_inflate_list.read_scalar<uint32_t>() == 0, "Stale inflation queue");
+            require(!grid.read_chunk({0, 0, 0}).voxel(1, 0, 1).is_inflated(), "Stale inflation");
+            const auto corner = grid.read_chunk({-1, 0, -1});
+            require(!corner.voxel(chunk_side - 1, 0, chunk_side - 1).is_solid(), "Stale pillar");
+        }
+
+        grid.update(fixture.window(), camera);
+        require(!grid.read_chunk({0, 0, 0}).voxel(5, 1, 5).is_solid(), "Stale sensor write");
+        grid.local_voxel_write_list().upload_scalar(hit);
+        grid.update(fixture.window(), camera);
+        require(grid.read_chunk({0, 0, 0}).voxel(5, 1, 5).is_solid(), "New sensor write lost");
+    }
+
     void check_terrain_view_preserves_residency() {
         VoxelGridFixture fixture(terrain_test::test_grid_desc(), terrain_test::host_memory);
         auto& grid = fixture.grid();
@@ -1822,6 +1871,10 @@ int main(int argc, char** argv) {
             check_terrain_inflation();
             return 0;
         }
+        if (argc == 2 && std::string_view(argv[1]) == "--map-reset") {
+            check_map_reset();
+            return 0;
+        }
         if (argc == 2 && std::string_view(argv[1]) == "--vehicle-bounds") {
             check_vehicle_bounds();
             check_vehicle_bounds_on_step();
@@ -1840,6 +1893,7 @@ int main(int argc, char** argv) {
         check_world_space_radius();
         check_flat_terrain();
         check_terrain_inflation();
+        check_map_reset();
         check_chunk_readbacks();
         check_preloaded_occupancy();
         check_surface_at_upper_boundary();
