@@ -7,6 +7,7 @@
 #include "celeris/blocks/point_map_block.h"
 #include "celeris/blocks/sensor_receiver_block.h"
 #include "dynamics/live_vehicle_trajectory.h"
+#include "local_planner/navigation.h"
 #include "path_planner.h"
 
 class ManagerBundle;
@@ -25,6 +26,7 @@ public:
         SensorReceiverBlock::Desc sensors;
         PointMapBlock::Desc point_map;
         PathPlanner::Desc planner;
+        celeris::local::Settings local_planner{.response_time = 0.2};
         uint32_t max_intersection_points = 1024;
         double max_steering_angle = 0.7;
     };
@@ -44,6 +46,11 @@ public:
     void stop();
 
     void update();
+
+    void update_local_planner();
+
+    [[nodiscard]]
+    celeris::local::Navigation& navigation() noexcept;
 
     OdometryEstimator& odometry_estimator();
 
@@ -131,6 +138,7 @@ private:
     celeris::models::LiveVehicleTrajectory m_trajectory;
     PathIntersectionDetector m_intersections;
     PathPlanner m_planner;
+    celeris::local::Navigation m_navigation;
 
     bool m_saved_map = false;
     bool m_started = false;

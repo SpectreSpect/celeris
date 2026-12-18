@@ -17,12 +17,31 @@ namespace {
     constexpr glm::vec4 prediction_color(1.0f, 0.56f, 0.015f, 1.0f);
     constexpr glm::vec4 travelled_color(0.01f, 0.92f, 0.57f, 1.0f);
     constexpr glm::vec4 event_color(1.0f, 0.055f, 0.35f, 1.0f);
+    constexpr glm::vec4 selected_color(0.57f, 0.18f, 1.0f, 1.0f);
+    constexpr glm::vec4 candidate_color(0.43f, 0.52f, 0.65f, 1.0f);
 
-    void layer_control(const char* label, FrameLineLayer& layer, glm::vec4 color) {
+    void append_rollout(
+        FrameLineLayer& layer,
+        const celeris::local::Rollout& rollout,
+        float height,
+        glm::vec4 color)
+    {
+        std::optional<glm::vec3> previous;
+        for (const auto& state : rollout.states) {
+            const glm::vec3 point(state.position.x, height, state.position.y);
+            if (previous && point != *previous) {
+                layer.push_back({*previous, point, color});
+            }
+            previous = point;
+        }
+    }
+
+    bool layer_control(const char* label, FrameLineLayer& layer, glm::vec4 color) {
         const auto srgb = glm::pow(glm::vec3(color), glm::vec3(1.0f / 2.2f));
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(srgb.r, srgb.g, srgb.b, 1.0f));
-        ImGui::Checkbox(label, &layer.visible);
+        const bool changed = ImGui::Checkbox(label, &layer.visible);
         ImGui::PopStyleColor();
+        return changed;
     }
 
     bool intersects_body(glm::vec3 origin, glm::vec3 shaft, glm::vec3 half_size) {
@@ -97,6 +116,8 @@ CelerisVisualizer::CelerisVisualizer(
         m_reference(*celeris.engine(), meshes.line_quad, materials.line, 5.5f),
         m_route(*celeris.engine(), meshes.line_quad, materials.line, 3.5f),
         m_waypoints(*celeris.engine(), meshes.line_quad, materials.line, 9.0f),
+        m_rollouts(*celeris.engine(), meshes.line_quad, materials.line, 1.0f),
+        m_selected(*celeris.engine(), meshes.line_quad, materials.line, 4.5f),
         m_prediction(*celeris.engine(), meshes.line_quad, materials.line, 4.0f),
         m_travelled(*celeris.engine(), meshes.line_quad, materials.line, 4.0f),
         m_events(
@@ -110,6 +131,7 @@ CelerisVisualizer::CelerisVisualizer(
 {
     m_guide.visible = false;
     m_reference.visible = false;
+    m_rollouts.visible = false;
     m_point_map.set_color(glm::vec4(1.0f));
 
     add_child(m_point_map);
@@ -117,6 +139,8 @@ CelerisVisualizer::CelerisVisualizer(
     add_child(m_reference);
     add_child(m_route);
     add_child(m_waypoints);
+    add_child(m_rollouts);
+    add_child(m_selected);
     add_child(m_prediction);
     add_child(m_travelled);
     add_child(m_events);
@@ -140,6 +164,7 @@ void CelerisVisualizer::update(const glm::mat4& view_projection, glm::vec2 viewp
     m_vehicle.set_steering_angle(m_celeris.vehicle_steering_angle());
     update_markers();
     update_trajectory();
+    update_rollouts();
     if (m_events.visible) {
         update_events(view_projection, viewport);
     }
@@ -156,6 +181,26 @@ void CelerisVisualizer::update(const glm::mat4& view_projection, glm::vec2 viewp
     if (m_point_map.visible) {
         m_point_map.set_instance_view(point_map.get_map_instance_view());
     }
+}
+
+void CelerisVisualizer::update_rollouts() {
+    const auto& navigation = m_celeris.navigation();
+    if (m_rollout_revision == navigation.revision()) {
+        return;
+    }
+
+    const auto& plan = navigation.plan();
+    const auto height = vehicle_position().y;
+    m_selected.begin_update(0);
+    m_rollouts.begin_update(0);
+    for (const auto& candidate : plan.candidates) {
+        if (&candidate == plan.best()) {
+            append_rollout(m_selected, candidate, height + 0.05f, selected_color);
+        } else if (m_rollouts.visible) {
+            append_rollout(m_rollouts, candidate, height, candidate_color);
+        }
+    }
+    m_rollout_revision = navigation.revision();
 }
 
 void CelerisVisualizer::update_trajectory() {
@@ -267,6 +312,10 @@ void CelerisVisualizer::display_debug_controls() {
     ImGui::Checkbox("LiDAR point map", &m_show_point_map);
 
     ImGui::SeparatorText("Vehicle trajectory");
+    layer_control("Selected rollout", m_selected, selected_color);
+    if (layer_control("Other rollouts", m_rollouts, candidate_color)) {
+        m_rollout_revision.reset();
+    }
     layer_control("Predicted (dashed, 3 s)", m_prediction, prediction_color);
     layer_control("Travelled (solid)", m_travelled, travelled_color);
     layer_control("Event points", m_events, event_color);

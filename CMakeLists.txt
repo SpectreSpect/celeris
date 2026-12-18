@@ -184,6 +184,10 @@ target_sources(${runtime_target} PRIVATE
   autopilot/dynamics/ackermann_dynamics.cpp
   autopilot/dynamics/gazelle_simulation.cpp
   autopilot/dynamics/live_vehicle_trajectory.cpp
+  autopilot/local_planner/route.cpp
+  autopilot/local_planner/rollout.cpp
+  autopilot/local_planner/navigation.cpp
+  autopilot/local_planner/webots_drive.cpp
   autopilot/gazelle_dynamics_view.cpp
   ui_elements/dynamics_panel.cpp
   autopilot/recorder/lidar_odometry_recorder.cpp
@@ -472,7 +476,7 @@ target_link_libraries(dynamics_benchmark PRIVATE celeris_runtime)
 target_include_directories(dynamics_benchmark PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
 if(BUILD_TESTING)
-  foreach(model IN ITEMS trajectory assembly planet vehicle simulation live line)
+  foreach(model IN ITEMS trajectory assembly planet vehicle simulation live line route drive rollout)
     add_executable(dynamics_${model}_test tests/dynamics/${model}_test.cpp)
     target_compile_features(dynamics_${model}_test PRIVATE cxx_std_20)
     target_include_directories(dynamics_${model}_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -481,6 +485,9 @@ if(BUILD_TESTING)
   target_link_libraries(dynamics_vehicle_test PRIVATE celeris_runtime)
   target_link_libraries(dynamics_live_test PRIVATE celeris_runtime)
   target_link_libraries(dynamics_line_test PRIVATE glm::glm)
+  target_link_libraries(dynamics_route_test PRIVATE celeris_runtime)
+  target_link_libraries(dynamics_drive_test PRIVATE celeris_runtime)
+  target_link_libraries(dynamics_rollout_test PRIVATE celeris_runtime)
   target_link_libraries(dynamics_simulation_test PRIVATE celeris_runtime)
 
   add_executable(perlin_terrain_test

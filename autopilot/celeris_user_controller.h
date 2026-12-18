@@ -43,6 +43,8 @@ private:
 
     void draw_planning(const Camera& camera);
 
+    void draw_local_planner();
+
     void place_marker(Marker marker, const Camera& camera);
 
     void start_at_vehicle();

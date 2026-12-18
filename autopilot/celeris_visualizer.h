@@ -40,6 +40,8 @@ private:
 
     void update_route();
 
+    void update_rollouts();
+
     void update_trajectory();
 
     void update_events(const glm::mat4& view_projection, glm::vec2 viewport);
@@ -52,11 +54,14 @@ private:
     FrameLineLayer m_reference;
     FrameLineLayer m_route;
     FrameLineLayer m_waypoints;
+    FrameLineLayer m_rollouts;
+    FrameLineLayer m_selected;
     FrameLineLayer m_prediction;
     FrameLineLayer m_travelled;
     FrameLineLayer m_events;
     PointCloud m_point_map;
     std::optional<std::uint64_t> m_path_generation;
+    std::optional<std::uint64_t> m_rollout_revision;
     std::optional<std::uint64_t> m_prediction_revision;
     std::optional<std::uint64_t> m_history_revision;
     float m_event_spacing = 13.0f;

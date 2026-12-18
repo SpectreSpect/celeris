@@ -79,7 +79,8 @@ Celeris::Celeris(
             m_intersections,
             m_geometry,
             planner_settings(desc.planner, geometry, grid)
-        )
+        ),
+        m_navigation(geometry, desc.max_steering_angle, desc.local_planner)
 {}
 
 Celeris::~Celeris() {
@@ -96,12 +97,23 @@ void Celeris::start(VulkanSubmitContext&& planner_context) {
 }
 
 void Celeris::stop() {
+    m_navigation.clear();
     if (m_started) {
         m_planner.stop();
         m_sensors.stop();
         m_started = false;
         m_request = 0;
     }
+}
+
+void Celeris::update_local_planner() {
+    if (m_started && !m_saved_map && !path_planning_busy() && has_planned_path()) {
+        m_navigation.update(m_trajectory, m_planner.footprint());
+    }
+}
+
+celeris::local::Navigation& Celeris::navigation() noexcept {
+    return m_navigation;
 }
 
 void Celeris::update() {
@@ -224,6 +236,7 @@ bool Celeris::adjust_to_ground(
 }
 
 void Celeris::invalidate_path() {
+    m_navigation.clear();
     m_result = {};
     m_request = 0;
     ++m_path_generation;
@@ -249,6 +262,9 @@ void Celeris::sync_path_planner_result() {
     if (result.request_id == m_request) {
         m_result = std::move(result);
         m_request = 0;
+        if (!m_saved_map && m_result.termination == SearchTermination::found) {
+            m_navigation.set_route(m_result.nonholonomic_astar_path);
+        }
         ++m_path_generation;
     }
 }

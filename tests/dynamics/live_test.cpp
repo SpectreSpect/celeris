@@ -5,6 +5,7 @@
 #include <iostream>
 
 #include "autopilot/dynamics/live_vehicle_trajectory.h"
+#include "autopilot/local_planner/navigation.h"
 #include "trajectory_contract_tests.h"
 
 namespace {
@@ -218,6 +219,34 @@ namespace {
         );
     }
 
+    void check_stop_observation(const VehicleGeometry& geometry) {
+        const celeris::local::Settings settings{.response_time = 0.2};
+        for (const int sign : {-1, 1}) {
+            LiveVehicleTrajectory live(geometry, steering_limit);
+            const float drift = sign * 0.10f;
+            live.correct_pose(straight_scan(geometry, 0ms, 0.0f, drift));
+            require_trajectory(
+                observed_speed(live, settings) == live.state().forward_velocity,
+                "A single pose was treated as stationary evidence"
+            );
+            for (int i = 1; i <= 6; ++i) {
+                live.correct_pose(straight_scan(geometry, i * 100ms, 0.0f, drift));
+            }
+            require_trajectory(
+                observed_speed(live, settings) == 0.0 && live.state().forward_velocity == drift,
+                "Stationary observation failed or mutated the live estimator"
+            );
+            for (int i = 1; i <= 6; ++i) {
+                const auto time = 600ms + i * 100ms;
+                live.correct_pose(straight_scan(geometry, time, 0.01f * sign * i, drift));
+            }
+            require_trajectory(
+                observed_speed(live, settings) == drift,
+                "A slowly moving vehicle was classified as stopped"
+            );
+        }
+    }
+
     void check_history_window(const VehicleGeometry& geometry) {
         LiveVehicleTrajectory live(geometry, steering_limit);
         live.correct_pose(straight_scan(geometry, 0ns, 0, 1));
@@ -271,6 +300,7 @@ int main() {
         check_late_scan(geometry);
         check_steering_and_reset(geometry);
         check_prediction(geometry);
+        check_stop_observation(geometry);
         check_history_window(geometry);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

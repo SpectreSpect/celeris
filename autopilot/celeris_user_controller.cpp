@@ -71,6 +71,7 @@ void CelerisUserController::update(const Camera& camera, FPSCameraController& fl
         draw_telemetry();
         draw_camera(camera, flight);
         draw_planning(camera);
+        draw_local_planner();
         draw_voxel_controls();
         draw_maps();
         m_visualizer.display_debug_controls();
@@ -79,6 +80,9 @@ void CelerisUserController::update(const Camera& camera, FPSCameraController& fl
 }
 
 void CelerisUserController::handle_shortcuts(const Camera& camera, FPSCameraController& flight) {
+    if (ImGui::IsKeyPressed(ImGuiKey_5, false) && m_celeris.navigation().driving()) {
+        m_celeris.navigation().stop();
+    }
     const auto& io = ImGui::GetIO();
     if (io.WantTextInput || ImGui::IsAnyItemActive()) {
         return;
@@ -102,6 +106,52 @@ void CelerisUserController::handle_shortcuts(const Camera& camera, FPSCameraCont
         build_path();
     } else if (ImGui::IsKeyPressed(ImGuiKey_4, false)) {
         start_at_vehicle();
+    }
+}
+
+void CelerisUserController::draw_local_planner() {
+    auto& navigation = m_celeris.navigation();
+    if (navigation.driving() && ImGui::Button("Stop Webots (5)")) {
+        navigation.stop();
+    }
+    if (!ImGui::CollapsingHeader("Local planner", ImGuiTreeNodeFlags_DefaultOpen)) {
+        return;
+    }
+    if (!navigation.driving()) {
+        ImGui::BeginDisabled(!navigation.ready());
+        if (ImGui::Button("Drive in Webots")) {
+            navigation.drive();
+        }
+        ImGui::EndDisabled();
+    }
+    ImGui::TextWrapped("%s", navigation.message());
+    const auto& plan = navigation.plan();
+    if (!plan.candidates.empty()) {
+        ImGui::Text(
+            "%s  |  Leg %zu  |  %.2f m to stop",
+            plan.direction > 0 ? "Forward" : "Reverse",
+            plan.leg + 1,
+            plan.remaining
+        );
+        if (const auto* best = plan.best()) {
+            const auto& next = best->states[1];
+            ImGui::Text("Speed target  %.2f m/s", plan.target_speed);
+            ImGui::Text(
+                "a %.2f m/s^2  wheel %.1f deg",
+                next.forward_acceleration,
+                glm::degrees(plan.target_steering)
+            );
+        }
+        if (ImGui::TreeNode("Potential field")) {
+            ImGui::Text("Lateral offset  %.2f m", plan.distance);
+            ImGui::Text("Groove radius   %.2f m", plan.radius);
+            ImGui::Text("Required brake  %.2f m/s^2", plan.required_braking);
+            ImGui::Text("Candidates      %zu", plan.candidates.size());
+            if (const auto* best = plan.best()) {
+                ImGui::Text("Field loss      %.4f", best->loss);
+            }
+            ImGui::TreePop();
+        }
     }
 }
 

@@ -184,9 +184,10 @@ int main(int argc, char** argv) {
         }
 
         const auto view = frames.update_camera(engine.current_frame(), window, camera);
-        visualizer.update(view.proj * view.view, view.viewport);
         lighting.update(engine.current_frame(), window, camera);
         grid.update(window, camera);
+        autopilot.update_local_planner();
+        visualizer.update(view.proj * view.view, view.viewport);
         record_frame(engine, renderer, scene, ui, image_index);
         engine.submit_graphic_commands(image_index);
         engine.present(image_index);
